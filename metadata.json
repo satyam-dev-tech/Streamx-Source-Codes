@@ -1,0 +1,6 @@
+{
+  "name": "StreamX",
+  "description": "StreamX — Complete mobile-first native Android streaming application with modular extension system, Media3 ExoPlayer, bookmarks, and downloads.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
