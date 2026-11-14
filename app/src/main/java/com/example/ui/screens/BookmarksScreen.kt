@@ -1,7 +1,13 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,7 +50,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -52,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.StreamXApp
@@ -218,15 +228,32 @@ fun BookmarksScreen(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
-                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 100.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 100.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(filteredBookmarks, key = { it.mediaId }) { bookmark ->
+                    var isFocused by remember { mutableStateOf(false) }
+                    val scale by animateFloatAsState(
+                        targetValue = if (isFocused) 1.06f else 1.0f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                    )
+                    val shadowElevation by animateDpAsState(
+                        targetValue = if (isFocused) 16.dp else 0.dp,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                    )
+
                     Column(
                         modifier = Modifier
                             .width(110.dp)
+                            .zIndex(if (isFocused) 10f else 0f)
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                            }
+                            .onFocusChanged { isFocused = it.isFocused }
+                            .focusable()
                             .clickable { onNavigateToDetails(bookmark.mediaId) }
                             .testTag("bookmark_card_${bookmark.mediaId}")
                     ) {
@@ -234,8 +261,14 @@ fun BookmarksScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(2f / 3f)
+                                .shadow(shadowElevation, RoundedCornerShape(12.dp), spotColor = StreamXCyan, ambientColor = StreamXCyan)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(StreamXSurfaceElevated)
+                                .border(
+                                    width = if (isFocused) 2.5.dp else 0.5.dp,
+                                    color = if (isFocused) StreamXCyan else StreamXBorder,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
                         ) {
                             AsyncImage(
                                 model = ImageRequest.Builder(LocalContext.current)

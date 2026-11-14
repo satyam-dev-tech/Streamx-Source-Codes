@@ -85,8 +85,6 @@ class ExtensionRepositoryManager(
     init {
         coroutineScope.launch {
             try {
-                ensureBuiltInRepository()
-                registerBuiltInProvider()
                 restoreInstalledProviders()
                 loadPluginsAndRepos()
             } finally {
@@ -140,66 +138,6 @@ class ExtensionRepositoryManager(
     val searchableProviderCount: Int
         get() = _providerStatuses.value.values.count { it.state == ProviderState.REGISTERED && it.isSearchable }
 
-    // ---------------------------------------------------------------- bootstrapping
-
-    private suspend fun ensureBuiltInRepository() {
-        val existing = extensionDao.getRepoById(OpenCinemaArchiveProvider.BUILTIN_REPO_ID)
-        if (existing == null) {
-            extensionDao.insertRepo(
-                RepoEntity(
-                    id = OpenCinemaArchiveProvider.BUILTIN_REPO_ID,
-                    name = "StreamX built-in open catalogue",
-                    url = "",
-                    description = "Open-licence films bundled with StreamX. No network manifest, no external code.",
-                    isEnabled = true,
-                    isOfficial = true,
-                    pluginCount = 1,
-                    version = "1.0.0",
-                    lastChecked = System.currentTimeMillis()
-                )
-            )
-        }
-    }
-
-    private suspend fun registerBuiltInProvider() {
-        val provider = OpenCinemaArchiveProvider()
-        val init = provider.initialize()
-        if (init.success) {
-            registerProvider(provider, init.message)
-            val existing = extensionDao.getPluginById(provider.id)
-            extensionDao.insertPlugin(
-                InstalledPluginEntity(
-                    id = provider.id,
-                    repoId = provider.repoId,
-                    name = provider.name,
-                    version = provider.version,
-                    description = provider.description,
-                    author = provider.author,
-                    iconUrl = provider.iconUrl,
-                    supportedTypes = provider.supportedTypes.joinToString(",") { it.name },
-                    isEnabled = true,
-                    language = "en",
-                    compatibilityStatus = ExtensionCompatibility.COMPATIBLE.name,
-                    pluginUrl = "",
-                    rawManifest = null,
-                    providerState = ProviderState.REGISTERED.name,
-                    lastError = null,
-                    healthCheckedAt = System.currentTimeMillis(),
-                    isSearchable = provider.isSearchable
-                )
-            )
-            if (existing != null) {
-                // keep user's enabled choice for the built-in provider
-                extensionDao.setPluginEnabled(provider.id, existing.isEnabled)
-                if (!existing.isEnabled) {
-                    unregisterProvider(provider.id, ProviderState.DISABLED, "Disabled by user.")
-                }
-            }
-        } else {
-            unregisterProvider(provider.id, ProviderState.FAILED, init.message)
-        }
-    }
-
     /**
      * Rebuilds executable providers from persisted manifests, so provider registrations survive an
      * application restart without the user re-registering anything.
@@ -207,7 +145,6 @@ class ExtensionRepositoryManager(
     suspend fun restoreInstalledProviders() = withContext(Dispatchers.IO) {
         val entities = extensionDao.getAllPlugins().first()
         for (entity in entities) {
-            if (entity.id == OpenCinemaArchiveProvider.PROVIDER_ID) continue
             if (!entity.isEnabled) {
                 unregisterProvider(entity.id, ProviderState.DISABLED, "Disabled by user.")
                 continue
@@ -531,7 +468,6 @@ class ExtensionRepositoryManager(
     }
 
     suspend fun deleteRepository(repoId: String) {
-        if (repoId == OpenCinemaArchiveProvider.BUILTIN_REPO_ID) return
         val entities = extensionDao.getPluginsForRepo(repoId).first()
         entities.forEach {
             registry.remove(it.id)
@@ -543,7 +479,6 @@ class ExtensionRepositoryManager(
     }
 
     suspend fun uninstallPlugin(pluginId: String) {
-        if (pluginId == OpenCinemaArchiveProvider.PROVIDER_ID) return
         registry.remove(pluginId)
         _providerStatuses.value = _providerStatuses.value - pluginId
         extensionDao.deletePlugin(pluginId)
@@ -1000,15 +935,15 @@ class ExtensionRepositoryManager(
                 return@withContext Result.success(episode.streamSources)
             }
             try {
-                val sources = provider.getEpisodeSources(media, episode)
-                if (sources.isEmpty()) {
+                val fetchedSources = provider.getEpisodeSources(media, episode)
+                if (fetchedSources.isEmpty()) {
                     Result.failure(
                         ProviderResolutionException(
-                            "Provider '${provider.name}' returned no playable sources for '${episode.title}'."
+                            "Provider '${provider.name}' returned no playable stream sources for '${media.title}'."
                         )
                     )
                 } else {
-                    Result.success(sources)
+                    Result.success(fetchedSources)
                 }
             } catch (e: Exception) {
                 Result.failure(e)

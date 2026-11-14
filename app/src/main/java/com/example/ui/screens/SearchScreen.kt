@@ -178,7 +178,7 @@ fun SearchScreen(
     }
 
     val catalogSuggestions = remember {
-        listOf("Sintel", "Big Buck Bunny", "Tears of Steel", "His Girl Friday")
+        listOf("Action", "Anime", "Comedy", "Drama", "Sci-Fi", "Thriller")
     }
 
     Column(
@@ -484,9 +484,9 @@ fun SearchScreen(
 
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 100.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 100.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(searchResults, key = { it.id }) { item ->

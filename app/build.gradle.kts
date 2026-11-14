@@ -120,6 +120,7 @@ dependencies {
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.common)
+  implementation("com.github.anilbeesetti:nextlib:0.8.4")
   implementation("org.videolan.android:libvlc-all:3.6.0-eap5")
 
   // CloudStream 3 runtime for .cs3 plugin execution

@@ -340,18 +340,54 @@ private fun EmptyHomeState(
     onOpenExtensions: () -> Unit,
     onOpenSearch: () -> Unit
 ) {
+    var showHowItWorksDialog by remember { mutableStateOf(false) }
+
+    if (showHowItWorksDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showHowItWorksDialog = false },
+            confirmButton = {
+                Button(
+                    onClick = { showHowItWorksDialog = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = StreamXCyan, contentColor = StreamXDarkBg)
+                ) {
+                    Text("Got it", fontWeight = FontWeight.Bold)
+                }
+            },
+            title = {
+                Text("How Extensions Work", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            },
+            text = {
+                Text(
+                    "StreamX does not host media content. Repositories provide community extensions and providers.\n\nOnce you add a repository URL and install extensions, available movies and TV shows will appear in your catalogue.",
+                    color = StreamXTextSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+            },
+            containerColor = Color(0xFF1C1A24)
+        )
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(StreamXSurface)
+                .border(BorderStroke(1.dp, StreamXSurfaceVariant), RoundedCornerShape(16.dp))
+                .padding(24.dp)
+        ) {
             Box(
                 modifier = Modifier
-                    .size(64.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(StreamXSurfaceVariant),
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(StreamXCyan.copy(alpha = 0.15f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -366,12 +402,12 @@ private fun EmptyHomeState(
 
             Text(
                 text = if (registeredProviderCount == 0) {
-                    "No content provider is registered"
+                    "Welcome to StreamX"
                 } else {
-                    "Registered providers returned no catalogue"
+                    "No Content Available"
                 },
                 color = StreamXTextPrimary,
-                fontSize = 17.sp,
+                fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
             )
 
@@ -379,15 +415,14 @@ private fun EmptyHomeState(
 
             Text(
                 text = if (registeredProviderCount == 0) {
-                    "StreamX only shows shelves that real providers returned. Add a repository that declares " +
-                        "StreamX JSON endpoints, or re-enable the built-in open catalogue in Settings → Extensions."
+                    "Your streaming experience starts here. Add an extension repository to discover available movies and TV shows."
                 } else {
-                    "$registeredProviderCount provider(s) are registered but their catalogue requests returned nothing. " +
-                        "Open Extensions to run a provider health check."
+                    "$registeredProviderCount provider(s) are registered but their catalogue requests returned no items. Open Extensions to check status or add another repository."
                 },
                 color = StreamXTextMuted,
-                fontSize = 12.sp,
-                lineHeight = 17.sp
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
 
             Spacer(modifier = Modifier.height(20.dp))
@@ -401,15 +436,15 @@ private fun EmptyHomeState(
                     ),
                     shape = RoundedCornerShape(8.dp)
                 ) {
-                    Text("Manage extensions", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("Add Repository", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
 
                 OutlinedButton(
-                    onClick = onOpenSearch,
+                    onClick = { showHowItWorksDialog = true },
                     shape = RoundedCornerShape(8.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, StreamXTextMuted)
+                    border = BorderStroke(1.dp, StreamXTextMuted)
                 ) {
-                    Text("Search", color = StreamXTextPrimary, fontSize = 13.sp)
+                    Text("How does this work?", color = StreamXTextPrimary, fontSize = 13.sp)
                 }
             }
         }
