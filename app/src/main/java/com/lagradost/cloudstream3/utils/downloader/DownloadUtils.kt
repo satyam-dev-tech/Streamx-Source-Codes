@@ -14,9 +14,9 @@ import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.ui.player.SubtitleData
 import com.lagradost.cloudstream3.ui.result.ExtractorSubtitleLink
 import com.lagradost.cloudstream3.utils.Coroutines.ioSafe
+import com.lagradost.cloudstream3.utils.DataStore.getKey
 import com.lagradost.cloudstream3.utils.UiText
 import com.lagradost.cloudstream3.utils.downloader.DownloadFileManagement.getFileName
-import com.lagradost.cloudstream3.utils.downloader.DownloadFileManagement.getFolder
 import com.lagradost.cloudstream3.utils.txt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
@@ -97,7 +97,8 @@ object DownloadUtils {
         context: Context?,
         link: ExtractorSubtitleLink,
         fileName: String,
-        folder: String
+        folder: String,
+        previousFile: DownloadObjects.DownloadedFileInfo? = null,
     ) {
         ioSafe {
             VideoDownloadManager.downloadThing(
@@ -107,7 +108,7 @@ object DownloadUtils {
                 folder,
                 if (link.url.contains(".srt")) "srt" else "vtt",
                 false,
-                null, createNotificationCallback = {}
+                null, createNotificationCallback = {}, previousFile = previousFile
             )
         }
     }
@@ -119,12 +120,16 @@ object DownloadUtils {
     ) {
         context?.let { ctx ->
             val fileName = getFileName(ctx, meta)
-            val folder = getFolder(meta.type ?: return, meta.mainName)
+            val previousFile = ctx.getKey<DownloadObjects.DownloadedFileInfo>(
+                VideoDownloadManager.KEY_DOWNLOAD_INFO, meta.id.toString(),
+            )
+            val folder = previousFile?.relativePath ?: meta.id.toString()
             downloadSubtitle(
                 ctx,
                 ExtractorSubtitleLink(link.name, link.url, "", link.headers),
                 fileName,
-                folder
+                folder,
+                previousFile,
             )
         }
     }

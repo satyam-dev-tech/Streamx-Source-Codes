@@ -19,7 +19,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.Editable
@@ -38,7 +37,6 @@ import androidx.core.view.isVisible
 import androidx.core.widget.NestedScrollView
 import androidx.core.widget.doOnTextChanged
 import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewModelScope
 import com.discord.panels.OverlappingPanelsLayout
 import com.discord.panels.PanelState
 import com.discord.panels.PanelsChildGestureRegionObserver
@@ -61,7 +59,6 @@ import com.lagradost.cloudstream3.databinding.ResultRecommendationsBinding
 import com.lagradost.cloudstream3.databinding.ResultSyncBinding
 import com.lagradost.cloudstream3.databinding.TrailerCustomLayoutBinding
 import com.lagradost.cloudstream3.mvvm.Resource
-import com.lagradost.cloudstream3.mvvm.launchSafe
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.mvvm.observe
 import com.lagradost.cloudstream3.mvvm.observeNullable
@@ -85,8 +82,6 @@ import com.lagradost.cloudstream3.ui.result.ResultFragment.updateUIEvent
 import com.lagradost.cloudstream3.ui.search.SearchAdapter
 import com.lagradost.cloudstream3.ui.search.SearchHelper
 import com.lagradost.cloudstream3.ui.setRecycledViewPool
-import com.lagradost.cloudstream3.ui.settings.SettingsGeneral.Companion.pickDownloadPath
-import com.lagradost.cloudstream3.ui.settings.utils.getChooseFolderLauncher
 import com.lagradost.cloudstream3.utils.AppContextUtils.getNameFull
 import com.lagradost.cloudstream3.utils.AppContextUtils.isCastApiAvailable
 import com.lagradost.cloudstream3.utils.AppContextUtils.loadCache
@@ -111,7 +106,6 @@ import com.lagradost.cloudstream3.utils.UIHelper.populateChips
 import com.lagradost.cloudstream3.utils.UIHelper.popupMenuNoIconsAndNoStringRes
 import com.lagradost.cloudstream3.utils.UIHelper.setListViewHeightBasedOnItems
 import com.lagradost.cloudstream3.utils.UIHelper.setNavigationBarColorCompat
-import com.lagradost.cloudstream3.utils.downloader.DownloadFileManagement.getBasePath
 import com.lagradost.cloudstream3.utils.downloader.DownloadObjects
 import com.lagradost.cloudstream3.utils.downloader.VideoDownloadManager
 import com.lagradost.cloudstream3.utils.getImageFromDrawable
@@ -119,7 +113,6 @@ import com.lagradost.cloudstream3.utils.setText
 import com.lagradost.cloudstream3.utils.setTextHtml
 import com.lagradost.cloudstream3.utils.txt
 import java.net.URLEncoder
-import java.util.concurrent.ConcurrentLinkedDeque
 import kotlin.math.roundToInt
 
 open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
@@ -131,72 +124,6 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                 binding?.resultOverlappingPanels?.setChildGestureRegions(gestureRegions)
             }
         }
-
-    /** Queue of pending actions that is deferred to after a custom path is set */
-    private val pendingPathActions = ConcurrentLinkedDeque<Pair<Int, ResultEpisode>>()
-
-    /**
-     * Appends all actions to a queue, and asks for a user to enter the download folder if not already set up.
-     *
-     * Then processes the queue in the given order, only after the user has selected a folder.
-     * This is to defer the download to after a file path is set, due to perms.
-     * */
-    private fun requirePathForActions(list: Collection<Pair<Int, ResultEpisode>>) {
-        pendingPathActions.addAll(list)
-        val (_, path) = context?.getBasePath() ?: return
-        if (path == null) {
-            /** If we have not set any download path, then ask the user for it before we download it */
-            try {
-                /** Give the user some info of what we are doing and why, even if it may be missed */
-                showToast(R.string.download_path_pref)
-                pathPicker.launch(Uri.EMPTY)
-            } catch (t: Throwable) {
-                logError(t)
-                /** Something went wrong, TV Device?
-                 * Use the fallback behavior of just downloading it even if no path is selected,
-                 * and hope it works */
-                processPendingActions()
-            }
-        } else {
-            /**
-             * Otherwise dispatch everything, as we already have a valid download path
-             * Even if this is "wrong", we do not care as the user has entered something
-             * */
-            processPendingActions()
-        }
-    }
-
-    /** Clear all the items in the queue and dispatch them to the viewmodel in order */
-    private fun processPendingActions() = viewModel.viewModelScope.launchSafe {
-        while (!pendingPathActions.isEmpty()) {
-            try {
-                val (action, data) = pendingPathActions.pop()
-                viewModel.handleAction(
-                    EpisodeClickEvent(
-                        action,
-                        data
-                    )
-                )
-            } catch (_: NoSuchElementException) {
-                /** In case of a race */
-            }
-        }
-    }
-
-    private val pathPicker = getChooseFolderLauncher { uri, path ->
-        if (uri == null) {
-            /** No path selected, clear the list without acting on it, canceling */
-            if (!pendingPathActions.isEmpty()) {
-                /** Only show on non-empty, just in case */
-                showToast(R.string.download_canceled)
-                pendingPathActions.clear()
-            }
-        } else {
-            /** Select the folder, and dispatch everything */
-            pickDownloadPath(uri, path)
-            processPendingActions()
-        }
-    }
 
     protected lateinit var viewModel: ResultViewModel2
     protected lateinit var syncModel: SyncViewModel
@@ -561,15 +488,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             resultEpisodes.adapter =
                 EpisodeAdapter(
                     api?.hasDownloadSupport == true,
-                    { episodeClick ->
-                        when (episodeClick.action) {
-                            ACTION_DOWNLOAD_EPISODE, ACTION_DOWNLOAD_MIRROR -> {
-                                requirePathForActions(listOf(episodeClick.action to episodeClick.data))
-                            }
-
-                            else -> viewModel.handleAction(episodeClick)
-                        }
-                    },
+                    { episodeClick -> viewModel.handleAction(episodeClick) },
                     { downloadClickEvent ->
                         DownloadButtonSetup.handleDownloadClick(downloadClickEvent)
                     }
@@ -625,20 +544,22 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             }
             streamxResultMenu.setOnClickListener { anchor ->
                 PopupMenu(anchor.context, anchor).apply {
-                    if (resultShare.isShown) menu.add(0, 1, 0, R.string.result_share)
-                    if (resultSearch.isShown) menu.add(0, 2, 0, R.string.title_search)
-                    menu.add(0, 3, 0, R.string.streamx_result_related)
-                    setOnMenuItemClickListener { item ->
-                        when (item.itemId) {
-                            1 -> resultShare.performClick()
-                            2 -> resultSearch.performClick()
-                            3 -> {
-                                resultOverlappingPanels.openEndPanel()
-                                true
-                            }
-                            else -> false
-                        }
+                    fun addAction(label: Int, action: View) {
+                        if (!action.isVisible || !action.hasOnClickListeners()) return
+                        menu.add(label).setOnMenuItemClickListener { action.performClick() }
                     }
+
+                    addAction(R.string.result_share, resultShare)
+                    addAction(R.string.result_open_in_browser, resultOpenInBrowser)
+                    val subscriptionLabel = if (viewModel.subscribeStatus.value == true) {
+                        R.string.action_unsubscribe
+                    } else {
+                        R.string.action_subscribe
+                    }
+                    addAction(subscriptionLabel, resultSubscribe)
+                    addAction(R.string.streamx_result_related, resultRecommendationsBtt)
+                    addAction(R.string.streamx_result_sync, resultMiniSync)
+                    if (!menu.hasVisibleItems()) return@setOnClickListener
                     show()
                 }
             }
@@ -852,6 +773,8 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             }
 
             binding.resultFavorite.setImageResource(drawable)
+            val label = if (isFavorite) R.string.action_remove_from_favorites else R.string.action_add_to_favorites
+            binding.resultFavorite.contentDescription = getString(label)
         }
 
         observeNullable(viewModel.episodes) { episodes ->
@@ -907,7 +830,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                             .setTitle(R.string.download_all)
                             .setMessage(rangeMessage)
                             .setPositiveButton(R.string.yes) { _, _ ->
-                                requirePathForActions(episodes.value.map { ACTION_DOWNLOAD_EPISODE to it })
+                                episodes.value.forEach { viewModel.handleAction(EpisodeClickEvent(ACTION_DOWNLOAD_EPISODE, it)) }
                             }
                             .setNegativeButton(R.string.cancel) { _, _ -> }.show()
                     }
@@ -961,11 +884,11 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
 
                         when (click.action) {
                             DOWNLOAD_ACTION_DOWNLOAD -> {
-                                requirePathForActions(listOf(ACTION_DOWNLOAD_EPISODE to ep))
+                                viewModel.handleAction(EpisodeClickEvent(ACTION_DOWNLOAD_EPISODE, ep))
                             }
 
                             DOWNLOAD_ACTION_LONG_CLICK -> {
-                                requirePathForActions(listOf(ACTION_DOWNLOAD_MIRROR to ep))
+                                viewModel.handleAction(EpisodeClickEvent(ACTION_DOWNLOAD_MIRROR, ep))
                             }
 
                             else -> DownloadButtonSetup.handleDownloadClick(click)

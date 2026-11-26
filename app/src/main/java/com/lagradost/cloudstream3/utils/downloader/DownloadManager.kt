@@ -28,6 +28,7 @@ import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
 import com.lagradost.cloudstream3.IDownloadableMinimum
 import com.lagradost.cloudstream3.MainActivity
 import com.lagradost.cloudstream3.R
+import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.mvvm.launchSafe
@@ -62,9 +63,9 @@ import com.lagradost.cloudstream3.utils.SubtitleHelper.fromTagToEnglishLanguageN
 import com.lagradost.cloudstream3.utils.SubtitleUtils.deleteMatchingSubtitles
 import com.lagradost.cloudstream3.utils.UIHelper.colorFromAttribute
 import com.lagradost.cloudstream3.utils.downloader.DownloadFileManagement.getBasePath
+import com.lagradost.cloudstream3.utils.downloader.DownloadFileManagement.getVideoBasePath
 import com.lagradost.cloudstream3.utils.downloader.DownloadFileManagement.getDefaultDir
 import com.lagradost.cloudstream3.utils.downloader.DownloadFileManagement.getFileName
-import com.lagradost.cloudstream3.utils.downloader.DownloadFileManagement.getFolder
 import com.lagradost.cloudstream3.utils.downloader.DownloadFileManagement.sanitizeFilename
 import com.lagradost.cloudstream3.utils.downloader.DownloadFileManagement.toFile
 import com.lagradost.cloudstream3.utils.downloader.DownloadObjects.CreateNotificationMetadata
@@ -102,6 +103,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.Closeable
 import java.io.IOException
 import java.io.OutputStream
@@ -113,11 +115,11 @@ const val DOWNLOAD_CHANNEL_DESCRIPT = "The download notification channel"
 object VideoDownloadManager {
     fun maxConcurrentDownloads(context: Context): Int =
         PreferenceManager.getDefaultSharedPreferences(context)
-            ?.getInt(context.getString(R.string.download_parallel_key), 3) ?: 3
+            ?.getInt(context.getString(R.string.download_parallel_key), 3)?.coerceIn(1, 10) ?: 3
 
     private fun maxConcurrentConnections(context: Context): Int =
         PreferenceManager.getDefaultSharedPreferences(context)
-            ?.getInt(context.getString(R.string.download_concurrent_key), 3) ?: 3
+            ?.getInt(context.getString(R.string.download_concurrent_key), 3)?.coerceIn(1, 10) ?: 3
 
     private val _currentDownloads: MutableStateFlow<Set<Int>> = MutableStateFlow(emptySet())
     val currentDownloads: StateFlow<Set<Int>> = _currentDownloads
@@ -783,6 +785,7 @@ object VideoDownloadManager {
          * bytes=${chuckStartByte[ i ]}-${chuckStartByte[ i+1 ] -1}
          * where out of bounds => bytes=${chuckStartByte[ i ]}- */
         private val chuckStartByte: LongArray,
+        private val hasRangeSupport: Boolean,
         val totalLength: Long?,
         val downloadLength: Long?,
         val chuckSize: Long,
@@ -811,16 +814,20 @@ object VideoDownloadManager {
             val stopAt = endByte ?: Long.MAX_VALUE
             if (currentByte >= stopAt) return@withContext currentByte
 
-            val request = app.get(
-                url,
-                headers = headers + mapOf(
-                    // range header is inclusive so [startByte, endByte-1] = [startByte, endByte)
-                    // if nothing at end the server will continue until eof
-                    "Range" to "bytes=$startByte-" // ${endByte?.minus(1)?.toString() ?: "" }
-                ),
-                referer = referer,
-                verify = false
-            )
+            val requestHeaders = if (hasRangeSupport) {
+                val inclusiveEnd = endByte?.minus(1)?.toString().orEmpty()
+                headers + ("Range" to "bytes=$startByte-$inclusiveEnd")
+            } else headers
+            val request = app.get(url, headers = requestHeaders, referer = referer, verify = false)
+            val contentType = request.headers["Content-Type"]?.substringBefore(';')?.trim()
+            if (request.code !in 200..299 ||
+                (startByte > 0 && request.code != 206) ||
+                contentType.equals("text/html", ignoreCase = true) ||
+                contentType.equals("application/json", ignoreCase = true)
+            ) {
+                request.body.close()
+                throw IOException("Invalid media response (HTTP ${request.code})")
+            }
             val requestStream = request.body.byteStream()
 
             var read: Int
@@ -896,54 +903,35 @@ object VideoDownloadManager {
         // we don't want to make a separate connection for every 1kb
         require(chuckSize > 1000)
 
-        val headRequest = app.head(url = url, headers = headers, referer = referer, verify = false)
-        var contentLength = headRequest.size
-        if (contentLength != null && contentLength <= 0) contentLength = null
+        val headRequest = try {
+            app.head(url = url, headers = headers, referer = referer, verify = false)
+        } catch (_: IOException) {
+            null
+        }
+        val validHead = headRequest?.takeIf { it.code in 200..299 }
+        var contentLength = validHead?.size?.takeIf { it > 0 }
+        val rangeHeader = validHead?.headers?.get("Accept-Ranges")?.trim()?.lowercase()
+        headRequest?.body?.close()
 
-        val hasRangeSupport = when (headRequest.headers["Accept-Ranges"]?.lowercase()?.trim()) {
-            // server has stated it has no support
+        val hasRangeSupport = when (rangeHeader) {
             "none" -> false
-            // server has stated it has support
             "bytes" -> true
-            // if null or undefined (as bytes is the only range unit formally defined)
-            // If the get request returns partial content we support range
             else -> {
-                headRequest.headers["Accept-Ranges"]?.let { range ->
-                    Log.v(TAG, "Unknown Accept-Ranges tag: $range")
+                val probe = try {
+                    app.get(url, headers = headers + ("Range" to "bytes=0-0"), referer = referer, verify = false)
+                } catch (_: IOException) {
+                    null
                 }
-                // as we don't poll the body this should be fine
-                val getRequest = app.get(
-                    url,
-                    headers = headers + mapOf(
-                        "Range" to "bytes=0-${
-                            // we don't want to request more than the actual file
-                            // but also more than 0 bytes
-                            contentLength?.let { max ->
-                                minOf(maxOf(max - 1L, 3L), 1023L)
-                            } ?: 1023L
-                        }"
-                    ),
-                    referer = referer,
-                    verify = false
-                )
-                // if head request did not work then we can just look for the size here too
-                // https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Range
-                if (contentLength == null) {
-                    contentLength =
-                        getRequest.headers["Content-Range"]?.trim()?.lowercase()?.let { range ->
-                            // we only support "bytes" unit
-                            if (range.startsWith("bytes")) {
-                                // may be '*' if unknown
-                                range.substringAfter("/").toLongOrNull()
-                            } else {
-                                Log.v(TAG, "Unknown Content-Range unit: $range")
-                                null
-                            }
-                        }
+                try {
+                    when (probe?.code) {
+                        206 -> contentLength = probe.headers["Content-Range"]
+                            ?.substringAfterLast('/')?.toLongOrNull()?.takeIf { it > 0 } ?: contentLength
+                        200 -> contentLength = probe.size?.takeIf { it > 0 } ?: contentLength
+                    }
+                    probe?.code == 206
+                } finally {
+                    probe?.body?.close()
                 }
-
-                // supports range if status is partial content https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/206
-                getRequest.code == 206
             }
         }
 
@@ -981,6 +969,7 @@ object VideoDownloadManager {
             headers = headers,
             referer = referer,
             chuckStartByte = ranges,
+            hasRangeSupport = hasRangeSupport,
             downloadLength = downloadLength,
             totalLength = contentLength,
             chuckSize = chuckSize,
@@ -1004,7 +993,8 @@ object VideoDownloadManager {
         parallelConnections: Int = 3,
         /** how many bytes a valid file must be in bytes,
          * this should be different for subtitles and video */
-        minimumSize: Long = 100
+        minimumSize: Long = 100,
+        previousFile: DownloadedFileInfo? = null,
     ): DownloadStatus = withContext(Dispatchers.IO) {
         if (parallelConnections < 1) {
             return@withContext DOWNLOAD_INVALID_INPUT
@@ -1022,7 +1012,7 @@ object VideoDownloadManager {
         )
         try {
             // get the file path
-            val (baseFile, basePath) = context.getBasePath()
+            val (baseFile, basePath) = context.getVideoBasePath(previousFile)
             val displayName = getDisplayName(name, extension)
             if (baseFile == null) return@withContext DOWNLOAD_BAD_CONFIG
 
@@ -1267,7 +1257,8 @@ object VideoDownloadManager {
         parentId: Int?,
         startIndex: Int?,
         createNotificationCallback: (CreateNotificationMetadata) -> Unit,
-        parallelConnections: Int = 3
+        parallelConnections: Int = 3,
+        previousFile: DownloadedFileInfo? = null,
     ): DownloadStatus = withContext(Dispatchers.IO) {
         if (parallelConnections < 1) return@withContext DOWNLOAD_INVALID_INPUT
 
@@ -1285,7 +1276,7 @@ object VideoDownloadManager {
             var startAt = startIndex ?: 0
 
             // set up the file data
-            val (baseFile, basePath) = context.getBasePath()
+            val (baseFile, basePath) = context.getVideoBasePath(previousFile)
             if (baseFile == null) return@withContext DOWNLOAD_BAD_CONFIG
 
             val displayName = getDisplayName(name, extension)
@@ -1513,15 +1504,12 @@ object VideoDownloadManager {
         }
 
         try {
+            val previousFile = if (tryResume) {
+                context.getKey<DownloadedFileInfo>(KEY_DOWNLOAD_INFO, ep.id.toString())
+            } else null
             when (link.type) {
                 ExtractorLinkType.M3U8 -> {
-                    val startIndex = if (tryResume) {
-                        context.getKey<DownloadedFileInfo>(
-                            KEY_DOWNLOAD_INFO,
-                            ep.id.toString(),
-                            null
-                        )?.extraInfo?.toIntOrNull()
-                    } else null
+                    val startIndex = previousFile?.extraInfo?.toIntOrNull()
 
                     return downloadHLS(
                         context,
@@ -1530,7 +1518,8 @@ object VideoDownloadManager {
                         folder ?: "",
                         ep.id,
                         startIndex,
-                        callback, parallelConnections = maxConcurrentConnections(context)
+                        callback, parallelConnections = maxConcurrentConnections(context),
+                        previousFile = previousFile
                     )
                 }
 
@@ -1545,8 +1534,7 @@ object VideoDownloadManager {
                         ep.id,
                         callback,
                         parallelConnections = maxConcurrentConnections(context),
-                        /** We require at least 10 MB video files */
-                        minimumSize = (1 shl 20) * 10
+                        previousFile = previousFile
                     )
                 }
 
@@ -1826,7 +1814,10 @@ object VideoDownloadManager {
                 isFailed = true
                 logError(e)
             } finally {
-                isFailed = !isCompleted
+                if (!isCompleted && !isCancelled) {
+                    isFailed = true
+                    main { showToast(R.string.download_failed, Toast.LENGTH_SHORT) }
+                }
                 _currentDownloads.update { downloads ->
                     downloads - id
                 }
@@ -1939,8 +1930,7 @@ object VideoDownloadManager {
                         downloadItem.resultType
                     )
 
-                val folder =
-                    getFolder(downloadItem.resultType, downloadItem.resultName)
+                val folder = meta.id.toString()
                 val src = "$DOWNLOAD_NAVIGATE_TO/${downloadItem.resultId}"
 
                 // DOWNLOAD VIDEO
@@ -1981,7 +1971,7 @@ object VideoDownloadManager {
                             totalBytes = 0,
                             relativePath = folder,
                             displayName = fileName,
-                            basePath = context.getBasePath().second
+                            basePath = context.getVideoBasePath().second
                         )
 
                         deleteMatchingSubtitles(context, info)
@@ -1999,6 +1989,14 @@ object VideoDownloadManager {
         private suspend fun downloadEpisodeWithoutLinks() {
             val downloadItem = downloadQueueWrapper.downloadItem ?: return
 
+            val apiName = downloadItem.episode.apiName
+            if (getApiFromNameNull(apiName) == null && !PluginManager.isSafeMode()) {
+                withTimeoutOrNull(15_000) {
+                    while (getApiFromNameNull(apiName) == null &&
+                        !(PluginManager.loadedOnlinePlugins && PluginManager.loadedLocalPlugins)
+                    ) delay(100)
+                }
+            }
             val generator = RepoLinkGenerator(listOf(downloadItem.episode))
             val currentLinks = mutableSetOf<ExtractorLink>()
             val currentSubs = mutableSetOf<SubtitleData>()
@@ -2075,15 +2073,11 @@ object VideoDownloadManager {
             }
 
             // Profiles should always contain a download type
-            val profile = QualityDataHelper.getProfiles().first {
-                it.types.contains(
-                    QualityDataHelper.QualityProfileType.Download
-                )
+            val profile = QualityDataHelper.getProfiles().firstOrNull {
+                QualityDataHelper.QualityProfileType.Download in it.types
             }
-
-            val sortedLinks = currentLinks.sortedBy { link ->
-                // Negative, because the highest priority should be first
-                -getLinkPriority(profile.id, link)
+            val sortedLinks = if (profile == null) sortUrls(currentLinks) else {
+                currentLinks.sortedByDescending { link -> getLinkPriority(profile.id, link) }
             }
 
             downloadEpisodeWithLinks(

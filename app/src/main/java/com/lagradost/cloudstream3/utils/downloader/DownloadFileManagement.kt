@@ -5,11 +5,9 @@ import android.net.Uri
 import androidx.core.net.toUri
 import androidx.preference.PreferenceManager
 import com.lagradost.cloudstream3.R
-import com.lagradost.cloudstream3.TvType
-import com.lagradost.cloudstream3.getFolderPrefix
-import com.lagradost.cloudstream3.isEpisodeBased
 import com.lagradost.safefile.MediaFileContentType
 import com.lagradost.safefile.SafeFile
+import java.io.File
 
 object DownloadFileManagement {
     private const val RESERVED_CHARS = "|\\?*<\":>+[]/\'"
@@ -64,6 +62,16 @@ object DownloadFileManagement {
         return basePathToFile(this, basePathSetting) to basePathSetting
     }
 
+    /** New video downloads use app-private storage. Existing downloads keep their recorded location. */
+    internal fun Context.getVideoBasePath(previous: DownloadObjects.DownloadedFileInfo? = null): Pair<SafeFile?, String?> {
+        if (previous != null) return basePathToFile(this, previous.basePath) to previous.basePath
+        val directory = File(noBackupFilesDir, "offline_downloads")
+        if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) {
+            return null to directory.absolutePath
+        }
+        return SafeFile.fromFilePath(this, directory.absolutePath) to directory.absolutePath
+    }
+
     internal fun getFileName(
         context: Context,
         metadata: DownloadObjects.DownloadEpisodeMetadata
@@ -106,13 +114,6 @@ object DownloadFileManagement {
             createMissingDirectories = false
         )
             ?.findFile(displayName)
-    }
-
-    internal fun getFolder(currentType: TvType, titleName: String): String {
-        return if (currentType.isEpisodeBased()) {
-            val sanitizedFileName = sanitizeFilename(titleName)
-            "${currentType.getFolderPrefix()}/$sanitizedFileName"
-        } else currentType.getFolderPrefix()
     }
 
     /**

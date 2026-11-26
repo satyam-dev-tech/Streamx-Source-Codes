@@ -51,4 +51,6 @@
     <dimen name="streamx_dock_height">90dp</dimen>
     <string name="streamx_startup_error">StreamX could not load its home screen.</string>
     <string name="streamx_startup_retry">Try again</string>
+    <string name="streamx_result_sync">Tracking accounts</string>
+    <string name="streamx_offline_file_missing">This download is unavailable.</string>
 </resources>

@@ -40,10 +40,8 @@ class DownloadFileGenerator(
                 }
             }
 
-            if (info != null) {
-                val newMeta = meta.copy(uri = info.path)
-                callback(null to newMeta)
-            } else callback(null to meta)
+            if (info == null || info.fileLength <= 0) return false
+            callback(null to meta.copy(uri = info.path))
         } else callback(null to meta)
 
         val ctx = context ?: return true

@@ -8,7 +8,9 @@ import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKey
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKeys
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.removeKeys
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
-import com.lagradost.cloudstream3.MainActivity.Companion.lastError
+import com.lagradost.cloudstream3.CommonActivity.showToast
+import com.lagradost.cloudstream3.R
+import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.services.DownloadQueueService
@@ -170,18 +172,14 @@ object DownloadQueueManager {
         downloadStatus[id] = status
     }
 
-    private fun startQueueService(context: Context?) {
-        if (context == null) {
-            Log.d(TAG, "Cannot start download queue service, null context.")
-            return
-        }
-        // Do not restart the download queue service
-        if (DownloadQueueService.isRunning) {
-            return
-        }
-        ioSafe {
-            val intent = DownloadQueueService.getIntent(context)
-            ContextCompat.startForegroundService(context, intent)
+    private fun startQueueService(context: Context): Boolean {
+        if (DownloadQueueService.isRunning) return true
+        return try {
+            ContextCompat.startForegroundService(context, DownloadQueueService.getIntent(context))
+            true
+        } catch (error: RuntimeException) {
+            logError(error)
+            false
         }
     }
 
@@ -192,7 +190,7 @@ object DownloadQueueManager {
         val currentInstance = downloadInstances.value.find { it.downloadQueueWrapper.id == id }
 
         if (currentInstance != null) {
-            currentInstance.cancelDownload()
+            if (!currentInstance.isFailed && !currentInstance.isCancelled) currentInstance.cancelDownload()
         } else {
             removeFromQueue(id)
         }
@@ -235,7 +233,11 @@ object DownloadQueueManager {
 
         if (add(downloadQueueWrapper)) {
             setQueueStatus(downloadQueueWrapper.id, VideoDownloadManager.DownloadType.IsPending)
-            startQueueService(context)
+            if (!startQueueService(context)) {
+                remove(downloadQueueWrapper.id)
+                setQueueStatus(downloadQueueWrapper.id, VideoDownloadManager.DownloadType.IsFailed)
+                showToast(R.string.download_failed)
+            }
         }
     }
 

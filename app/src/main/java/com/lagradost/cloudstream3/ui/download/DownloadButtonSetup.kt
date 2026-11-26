@@ -160,10 +160,15 @@ object DownloadButtonSetup {
                             )
                         )
                     }
+                    val index = items.indexOfFirst { it.id == id }
+                    if (index < 0) {
+                        showSnackbar(act, R.string.streamx_offline_file_missing, Snackbar.LENGTH_LONG)
+                        return
+                    }
                     act.navigate(
                         R.id.global_to_navigation_player, GeneratorPlayer.newInstance(
                             DownloadFileGenerator(items),
-                            items.indexOfFirst { it.id == click.data.id }
+                            index
                         )
                     )
                 }
