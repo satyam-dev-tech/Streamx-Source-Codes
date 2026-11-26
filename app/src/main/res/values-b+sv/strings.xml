@@ -710,7 +710,7 @@
     <string name="install_prerelease">Installera förhandsversionen</string>
     <string name="prerelease_already_installed">Förhandsversionen är redan installerad.</string>
     <string name="prerelease_install_failed">Misslyckades med att installera förhandsversionen.</string>
-    <string name="episode_action_play_mirror">Spela mirror</string>"
+    <string name="episode_action_play_mirror">Spela mirror</string>
     <string name="show_rating">Graderingstitel</string>
     <string name="show_episode_text">Avsnitt Text</string>
     <string name="video_info">Media Info</string>

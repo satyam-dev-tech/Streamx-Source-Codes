@@ -296,7 +296,7 @@
     <string name="episode_action_chromecast_mirror">Chromecast mirror</string>
     <string name="episode_action_cast_mirror">Cast mirror</string>
     <string name="episode_action_play_in_app">ຫຼິ້ນໃນແອັບຯ</string>
-    <string name="episode_action_play_mirror">ຫຼິ້ນ mirror</string>"
+    <string name="episode_action_play_mirror">ຫຼິ້ນ mirror</string>
     <string name="episode_action_play_in_format">ຫຼິ້ນໃນ %s</string>
     <string name="episode_action_auto_download">ດາວໂຫຼດອັດຕະໂນມັດ</string>
     <string name="episode_action_download_mirror">ດາວໂຫຼດ mirror</string>

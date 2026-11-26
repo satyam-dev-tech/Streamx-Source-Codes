@@ -1,5 +1,7 @@
 package com.lagradost.cloudstream3.plugins
 
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import android.Manifest
 import android.app.Activity
 import android.app.Notification
@@ -112,6 +114,13 @@ const val PLUGIN_VERSION_NOT_SET = Int.MIN_VALUE
 const val PLUGIN_VERSION_ALWAYS_UPDATE = -1
 
 object PluginManager {
+    private val _providerRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    internal val providerRevision = _providerRevision.asStateFlow()
+
+    internal fun notifyProvidersChanged() {
+        _providerRevision.update { it + 1 }
+    }
+
     // Prevent multiple writes at once
     val lock = Mutex()
 
@@ -593,20 +602,18 @@ object PluginManager {
     internal suspend fun loadPlugin(context: Context, file: File, data: PluginData): Boolean {
         val fileName = file.nameWithoutExtension
         val filePath = file.absolutePath
-        currentlyLoading = fileName
-        Log.i(TAG, "Loading plugin: $data")
-
         return try {
-            // In case of Android 14+ then
-            try {
-                // Set the file as read-only and log if it fails
-                if (!file.setReadOnly()) {
-                    Log.e(TAG, "Failed to set read-only on plugin file: ${file.name}")
-                }
-            } catch (t: Throwable) {
-                Log.e(TAG, "Failed to set dex as read-only")
-                logError(t)
+            if (!ExtensionApproval.isEnabled(context, file)) return false
+            if (!ExtensionApproval.isApproved(context, file)) {
+                Log.w(TAG, "Extension requires approval: $fileName")
+                return false
             }
+            if (plugins.containsKey(filePath)) return true
+
+            currentlyLoading = fileName
+            Log.i(TAG, "Loading plugin: $data")
+            // Android requires read-only files for dynamic code loading.
+            check(file.setReadOnly() || !file.canWrite()) { "Could not make extension read-only." }
 
             val loader = PathClassLoader(filePath, context.classLoader)
             var manifest: BasePlugin.Manifest
@@ -632,14 +639,6 @@ object PluginManager {
                 loader.loadClass(manifest.pluginClassName) as Class<out BasePlugin?>
             val pluginInstance: BasePlugin =
                 pluginClass.getDeclaredConstructor().newInstance() as BasePlugin
-
-            // Sets with the proper version
-            setPluginData(data.copy(version = version))
-
-            if (plugins.containsKey(filePath)) {
-                Log.i(TAG, "Plugin with name $name already exists")
-                return true
-            }
 
             pluginInstance.filename = file.absolutePath
             if (manifest.requiresResources) {
@@ -671,10 +670,13 @@ object PluginManager {
             } else {
                 pluginInstance.load()
             }
-            Log.i(TAG, "Loaded plugin ${data.internalName} successfully")
+            setPluginData(data.copy(version = version))
+            notifyProvidersChanged()
+            Log.i(TAG, "Loaded plugin $name successfully")
             currentlyLoading = null
             true
         } catch (e: Throwable) {
+            unloadPlugin(filePath)
             Log.e(TAG, "Failed to load $file: ${Log.getStackTraceString(e)}")
             showToast(
                 // context.getActivity(), // we are not always on the main thread
@@ -728,6 +730,7 @@ object PluginManager {
         synchronized(urlPlugins) {
             urlPlugins.values.removeIf { v -> v == plugin }
         }
+        notifyProvidersChanged()
     }
 
     /**
@@ -760,10 +763,11 @@ object PluginManager {
         pluginHash: String?,
         internalName: String,
         repositoryUrl: String,
-        loadPlugin: Boolean
+        loadPlugin: Boolean,
+        requestApproval: Boolean = false,
     ): Boolean {
         val file = getPluginPath(activity, internalName, repositoryUrl)
-        return downloadPlugin(activity, pluginUrl, pluginHash, internalName, file, loadPlugin)
+        return downloadPlugin(activity, pluginUrl, pluginHash, internalName, file, loadPlugin, requestApproval)
     }
 
     suspend fun downloadPlugin(
@@ -773,11 +777,25 @@ object PluginManager {
         internalName: String,
         file: File,
         loadPlugin: Boolean,
+        requestApproval: Boolean = false,
     ): Boolean {
         try {
-            Log.d(TAG, "Downloading plugin: $pluginUrl to ${file.absolutePath}")
-            // The plugin file needs to be salted with the repository url hash as to allow multiple repositories with the same internal plugin names
-            val newFile = downloadPluginToFile(activity, pluginUrl, file, pluginHash) ?: return false
+            if (!requestApproval) return false
+            ExtensionApproval.requireHttps(pluginUrl)
+            val staged = File.createTempFile("extension-", ".cs3", activity.cacheDir)
+            val newFile = try {
+                downloadPluginToFile(activity, pluginUrl, staged, pluginHash) ?: return false
+                val digest = ExtensionApproval.request(activity, staged, internalName, pluginUrl)
+                    ?: return false
+                file.parentFile?.mkdirs()
+                java.nio.file.Files.move(
+                    staged.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+                ExtensionApproval.save(activity, file, digest)
+                file
+            } finally {
+                staged.delete()
+            }
 
             val data = PluginData(
                 internalName,
@@ -860,15 +878,14 @@ object PluginManager {
                 unloadPlugin(pluginData.savedData.filePath)
             } else {
                 val existingFile = File(pluginData.savedData.filePath)
-                if (existingFile.exists()) existingFile.delete()
-
                 if (downloadPlugin(
                         activity,
                         pluginData.onlineData.plugin.url,
                         pluginData.onlineData.plugin.fileHash,
                         pluginData.savedData.internalName,
                         existingFile,
-                        true
+                        true,
+                        requestApproval = true,
                     )
                 ) {
                     updatedPlugins.add(pluginData.onlineData.plugin.name)

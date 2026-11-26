@@ -325,7 +325,7 @@
     <string name="unsupported_error">एरर क्योंकि सपोर्टेड नहीं</string>
     <string name="storage_error">डाउनलोड नहीं कर पाए , प्लीज स्टोरेज परमिशन चेक करे</string>
     <string name="episode_action_cast_mirror">टीवी में देखे</string>
-    <string name="episode_action_play_mirror">Play mirror</string>"
+    <string name="episode_action_play_mirror">Play mirror</string>
     <string name="show_hd">कितना hd है वो वाला लेबल</string>
     <string name="play_full_series_button">पूरी सीरीज़ शरु करे</string>
     <string name="install_prerelease">प्री-रिलीज़ संस्करण स्थापित करें</string>

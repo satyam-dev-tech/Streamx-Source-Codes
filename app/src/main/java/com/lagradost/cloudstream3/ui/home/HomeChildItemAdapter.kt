@@ -24,7 +24,7 @@ import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
 import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
 import com.lagradost.cloudstream3.utils.UIHelper.isBottomLayout
-import com.lagradost.cloudstream3.utils.UIHelper.toPx
+import kotlin.math.roundToInt
 
 class HomeScrollViewHolderState(view: ViewBinding) : ViewHolderState<Boolean>(view) {
     // very shitty that we cant store the state when the view clears,
@@ -103,8 +103,7 @@ class ResumeItemAdapter(
     }
 }
 
-/** Remember to set `updatePosterSize` to cache the poster size,
- * otherwise the width and height is unset */
+/** Poster rows shared by Home, search, and other screens. */
 open class HomeChildItemAdapter(
     id: Int,
     var nextFocusUp: Int? = null,
@@ -140,12 +139,12 @@ open class HomeChildItemAdapter(
         }
     }
 
+    protected var setWidth = 0
+    protected var setHeight = 0
+
     init {
         updateCachedPosterSize()
     }
-
-    protected var setWidth = 0
-    protected var setHeight = 0
 
     override fun onCreateContent(parent: ViewGroup): ViewHolderState<Boolean> {
         val expanded = parent.context.isBottomLayout()
@@ -171,9 +170,10 @@ open class HomeChildItemAdapter(
             val scale = value ?: PreferenceManager.getDefaultSharedPreferences(context)
                 ?.getInt(context.getString(R.string.poster_size_key), 0) ?: 0
             // Scale by +10% per step
-            val mul = 1.0f + scale * 0.1f
-            minPosterSize = (114.toPx.toFloat() * mul).toInt()
-            maxPosterSize = (180.toPx.toFloat() * mul).toInt()
+            val scaledDensity = context.resources.displayMetrics.density * (1.0f + scale * 0.1f)
+                .coerceAtLeast(0.5f)
+            minPosterSize = (114 * scaledDensity).roundToInt().coerceAtLeast(1)
+            maxPosterSize = (180 * scaledDensity).roundToInt().coerceAtLeast(1)
         }
 
         fun updateLayoutParms(layout: FrameLayout, width: Int, height: Int) {
@@ -188,6 +188,10 @@ open class HomeChildItemAdapter(
     }
 
     protected fun applyBinding(holder: ViewHolderState<Boolean>, isFirstItem: Boolean) {
+        if (setWidth <= 0 || setHeight <= 0) {
+            if (minPosterSize <= 0 || maxPosterSize <= 0) updatePosterSize(holder.itemView.context)
+            updateCachedPosterSize()
+        }
         when (val binding = holder.view) {
             is HomeResultGridBinding -> {
                 updateLayoutParms(binding.backgroundCard, setWidth, setHeight)

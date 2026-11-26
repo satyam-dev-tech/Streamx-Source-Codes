@@ -135,6 +135,7 @@ fun ResultEpisode.getWatchProgress(): Float {
 }
 
 object ResultFragment {
+    internal const val STREAMX_POSTER_TRANSITION = "streamxPosterTransition"
     private const val URL_BUNDLE = "url"
     private const val NAME_BUNDLE = "name"
     private const val API_NAME_BUNDLE = "apiName"

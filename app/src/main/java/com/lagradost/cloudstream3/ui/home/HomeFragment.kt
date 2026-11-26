@@ -1,5 +1,17 @@
 package com.lagradost.cloudstream3.ui.home
 
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.fragment.app.viewModels
+import androidx.navigation.fragment.findNavController
+import com.lagradost.cloudstream3.ui.result.ResultViewModel2
+import com.lagradost.cloudstream3.ui.result.START_ACTION_RESUME_LATEST
+import com.lagradost.cloudstream3.ui.search.SearchHelper
+import com.lagradost.cloudstream3.ui.search.SearchClickCallback
+import com.lagradost.cloudstream4.compose.CloudStreamThemeAppSettings
+import androidx.navigation.fragment.FragmentNavigator
+import com.lagradost.cloudstream3.ui.glass.GlassMotion
+import com.lagradost.cloudstream3.ui.result.ResultFragment
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
@@ -601,6 +613,33 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
         }
     }
 
+    private val streamXHome by viewModels<StreamXHomeViewModel>()
+    private val streamXBookmarks by viewModels<ResultViewModel2>()
+
+    private fun useStreamXHome() = isLayout(PHONE) && arguments?.getBoolean("classicHome") != true
+
+    override fun onResume() {
+        super.onResume()
+        if (view is ComposeView) streamXHome.readResume()
+    }
+
+    private fun openFeaturedPoster(card: CatalogCard, poster: View) {
+        val name = poster.transitionName
+        if (name.isNullOrBlank() || GlassMotion.reduced(poster.context)) {
+            activity.loadSearchResult(card)
+            return
+        }
+        val controller = findNavController()
+        if (controller.currentDestination?.id != R.id.navigation_home) return
+        val args = ResultFragment.newInstance(card).apply {
+            putString(ResultFragment.STREAMX_POSTER_TRANSITION, name)
+        }
+        controller.navigate(
+            R.id.navigation_results_phone, args, null,
+            FragmentNavigator.Extras.Builder().addSharedElement(poster, name).build(),
+        )
+    }
+
     override fun pickLayout(): Int? =
         if (isLayout(PHONE)) R.layout.fragment_home else R.layout.fragment_home_tv
 
@@ -609,6 +648,37 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View? {
+        if (useStreamXHome()) {
+            return ComposeView(requireContext()).apply {
+                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                setContent {
+                    CloudStreamThemeAppSettings {
+                        StreamXHome(
+                            viewModel = streamXHome,
+                            resultModel = streamXBookmarks,
+                            open = { card, play ->
+                                activity.loadSearchResult(card, if (play) START_ACTION_RESUME_LATEST else 0)
+                            },
+                            resume = { card, source ->
+                                SearchHelper.handleSearchClickCallback(
+                                    SearchClickCallback(SEARCH_ACTION_PLAY_FILE, source, -1, card)
+                                )
+                            },
+                            profile = { activity.showAccountSelectLinear() },
+                            search = { query ->
+                                findNavController().navigate(
+                                    R.id.navigation_search,
+                                    com.lagradost.cloudstream3.ui.search.SearchFragment.newInstance(query),
+                                )
+                            },
+                            extensions = { findNavController().navigate(R.id.action_navigation_global_to_navigation_settings_extensions) },
+                            classic = { findNavController().navigate(R.id.navigation_classic_home) },
+                            openPoster = ::openFeaturedPoster,
+                        )
+                    }
+                }
+            }
+        }
         bottomSheetDialog?.ownShow()
         return super.onCreateView(inflater, container, savedInstanceState)
     }
@@ -661,6 +731,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
     }
 
     override fun fixLayout(view: View) {
+        if (view is ComposeView) return
         fixSystemBarsPadding(
             view,
             padTop = false,

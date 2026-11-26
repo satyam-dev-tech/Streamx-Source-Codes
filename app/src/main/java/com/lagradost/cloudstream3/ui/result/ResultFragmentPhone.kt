@@ -5,6 +5,20 @@ import android.app.Dialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
+import android.transition.ChangeBounds
+import android.transition.ChangeImageTransform
+import android.transition.ChangeTransform
+import android.transition.TransitionSet
+import androidx.appcompat.widget.PopupMenu
+import androidx.lifecycle.lifecycleScope
+import coil3.toBitmap
+import androidx.palette.graphics.Palette
+import androidx.core.graphics.ColorUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -221,9 +235,22 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (arguments?.getString(ResultFragment.STREAMX_POSTER_TRANSITION) != null) {
+            sharedElementEnterTransition = posterTransition()
+            sharedElementReturnTransition = posterTransition()
+            postponeEnterTransition(440, TimeUnit.MILLISECONDS)
+        }
         PanelsChildGestureRegionObserver.Provider.get().apply {
             resultBinding?.resultCastItems?.let { register(it) }
         }
+    }
+
+    private fun posterTransition() = TransitionSet().apply {
+        addTransition(ChangeBounds())
+        addTransition(ChangeTransform())
+        addTransition(ChangeImageTransform())
+        duration = 330
+        interpolator = DecelerateInterpolator()
     }
 
     var currentTrailers: List<Pair<ExtractorLink, String>> = emptyList()
@@ -435,6 +462,8 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         updateUIEvent += ::updateUI
 
         resultBinding = binding.fragmentResult
+        binding.fragmentResult.resultPosterBackground.transitionName =
+            arguments?.getString(ResultFragment.STREAMX_POSTER_TRANSITION)
         recommendationBinding = binding.resultRecommendations
         syncBinding = binding.resultSync
 
@@ -593,6 +622,25 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             resultOverlappingPanels.setEndPanelLockState(OverlappingPanelsLayout.LockState.CLOSE)
             resultBack.setOnClickListener {
                 activity?.popCurrentPage()
+            }
+            streamxResultMenu.setOnClickListener { anchor ->
+                PopupMenu(anchor.context, anchor).apply {
+                    if (resultShare.isShown) menu.add(0, 1, 0, R.string.result_share)
+                    if (resultSearch.isShown) menu.add(0, 2, 0, R.string.title_search)
+                    menu.add(0, 3, 0, R.string.streamx_result_related)
+                    setOnMenuItemClickListener { item ->
+                        when (item.itemId) {
+                            1 -> resultShare.performClick()
+                            2 -> resultSearch.performClick()
+                            3 -> {
+                                resultOverlappingPanels.openEndPanel()
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                    show()
+                }
             }
 
             activity?.attachBackPressedCallback(this@ResultFragmentPhone.toString()) {
@@ -960,6 +1008,25 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                         d.posterBackgroundImage,
                         headers = d.posterHeaders
                     ) {
+                        val owner = viewLifecycleOwner
+                        listener(onSuccess = { _, result ->
+                            if (resultPosterBackground.transitionName != null) startPostponedEnterTransition()
+                            owner.lifecycleScope.launch {
+                                val tint = withContext(Dispatchers.Default) {
+                                    runCatching {
+                                        val bitmap = result.image.toBitmap()
+                                        Palette.from(bitmap).resizeBitmapArea(10_000)
+                                            .generate().getDarkMutedColor(0xFF1A212B.toInt())
+                                    }.getOrDefault(0xFF1A212B.toInt())
+                                }
+                                streamxResultAmbient.background = GradientDrawable(
+                                    GradientDrawable.Orientation.TOP_BOTTOM,
+                                    intArrayOf(0x00000000, ColorUtils.setAlphaComponent(tint, 146), 0xE7090B0E.toInt()),
+                                )
+                            }
+                        }, onError = { _, _ ->
+                            if (resultPosterBackground.transitionName != null) startPostponedEnterTransition()
+                        })
                         error {
                             getImageFromDrawable(
                                 context ?: return@error null,

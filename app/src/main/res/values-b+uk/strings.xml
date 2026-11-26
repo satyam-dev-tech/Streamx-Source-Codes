@@ -688,7 +688,7 @@
     <string name="action_remove_mark_watched_up_to_this_episode">Вилучити переглянуті до цього епізоду</string>
     <string name="action_reload">Перезавантажено</string>
     <string name="reload_provider">Перезавантажити постачальника</string>
-    <string name="episode_action_play_mirror">Переглянути в дзеркалі</string>"
+    <string name="episode_action_play_mirror">Переглянути в дзеркалі</string>
     <string name="name">Назва</string>
     <string name="resolution_and_name">Роздільність та назва</string>
     <string name="subs_subtitle_alignment">Вирівнювання субтитрів</string>

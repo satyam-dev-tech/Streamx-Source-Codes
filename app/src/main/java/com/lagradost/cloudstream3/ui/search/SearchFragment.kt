@@ -48,6 +48,7 @@ import com.lagradost.cloudstream3.mvvm.observe
 import com.lagradost.cloudstream3.ui.APIRepository
 import com.lagradost.cloudstream3.ui.BaseAdapter
 import com.lagradost.cloudstream3.ui.BaseFragment
+import com.lagradost.cloudstream3.ui.home.HomeChildItemAdapter
 import com.lagradost.cloudstream3.ui.home.HomeFragment
 import com.lagradost.cloudstream3.ui.home.HomeFragment.Companion.bindChips
 import com.lagradost.cloudstream3.ui.home.HomeFragment.Companion.currentSpan
@@ -226,7 +227,8 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
             padLeft = isLayout(TV or EMULATOR)
         )
 
-        // Fix grid
+        // Search can be opened before a classic Home row has ever been measured.
+        HomeChildItemAdapter.updatePosterSize(view.context)
         currentSpan = view.context.getSpanCount()
         binding?.searchAutofitResults?.spanCount = currentSpan
         HomeFragment.configEvent.invoke()

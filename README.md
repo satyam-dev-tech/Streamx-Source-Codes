@@ -1,112 +1,56 @@
-# CloudStream
+# StreamX
 
-**⚠️ Warning: By default, this app doesn't provide any video sources; you have to install extensions to add functionality to the app.**
-<p align="left"><a href="https://github.com/recloudstream/cloudstream/releases/download/pre-release/app-prerelease-release.apk"><img src=".github/images/download-cloudstream-pre.png" alt="Download Cloudstream Pre-Release" width=430/></a></p>
+Beyond Entertainment.
 
-[![Discord](https://invidget.switchblade.xyz/5Hus6fM)](https://discord.gg/5Hus6fM)
+StreamX is a Kotlin Android streaming app derived from CloudStream v4.9.1. It uses CloudStream’s provider API, extension runtime, search, title and episode screens, Media3 player, local library, and profile settings. The StreamX phone interface includes a stacked poster carousel, artwork-driven ambient colors, a solid phone dock, and multi-provider discovery.
 
+## Set up the Android Studio project
 
-## Table of Contents: 
-+ [About Us:](#about_us)
-+ [Installation Steps:](#install_rules)
-+ [Contributing:](#contributing)
-+ [Issues:](#issues)
-  + [Bugs Reports:](#bug_report)
-  + [Enhancement:](#enhancment)
-+ [Extension Development:](#extensions)
-+ [Language Support:](#languages)
-+ [Further Sources](#contact_and_sources)
+1. Open this directory in Android Studio with Android Gradle Plugin 9.1 support.
+2. Install a JDK 17 and Android SDK Platform 37.0, Android SDK Build-Tools, and Platform-Tools in SDK Manager. StreamX runs on Android 6.0 and newer.
+3. Use the included Gradle wrapper. Dependency resolution requires Google Maven, Maven Central, Gradle Plugin Portal, and JitPack.
+4. Select the `stableDebug` build variant. From the command line:
 
+   ```sh
+   ./gradlew :app:assembleStableDebug :app:testStableDebugUnitTest
+   ```
 
-<a id="about_us"></a>
+   The debug APK is generated under `app/build/outputs/apk/stable/debug/`. No private API keys are needed for the build. Optional account services may require their own credentials.
 
-## About us: 
+## Import a repository
 
-**CloudStream is a media center that prioritizes and emphasizes complete freedom and flexibility for users and developers.** 
+1. Open **Profile → Extensions** and choose **Add repository**.
+2. Paste the publisher’s CloudStream repository URL. The repository manifest contains `pluginLists`, which link to catalogs of available `.cs3` extensions.
+3. StreamX opens the imported repository's extension list automatically. Refresh the repository when you want to check for changes. Open an extension to inspect its publisher, package version, language and status. Install only extensions that supply content you’re authorized to access.
+4. Select the download control. Review the app permissions disclosed in the approval dialog, the package URL and the SHA-256 digest. Choose **Approve and run** to finish installation.
+5. Use the installed extension’s information dialog to disable or enable it, or use the delete control to uninstall it. Use **Update plugins** in the extension manager to check installed versions. Replacement package bytes require a fresh approval.
 
-CloudStream is an extension-based multimedia player with tracking support. There are extensions to view videos from: 
+Phisher publishes a CloudStream repository shortcut in its README. Its packages use the CloudStream extension interfaces. Runtime behavior varies by provider and version. Use individually authorized sources. [Phisher repository documentation](https://github.com/phisher98/cloudstream-extensions-phisher)
 
-+ [Librevox (audio-books)](https://librivox.org/) 
-+ [Youtube](https://www.youtube.com/)
-+ [Twitch](https://www.twitch.tv/)
-+ [iptv-org (A collection of publicly available IPTV (Internet Protocol television) channels from all over the world.)](https://github.com/iptv-org/iptv) 
-+ [nginx](https://nginx.org/)
-+ And more... 
+## Navigation and playback
 
+- **Home** combines compatible enabled providers’ homepage categories and refreshes after extension changes. The featured carousel advances every five seconds while visible and idle. It pauses during swipes, search, watchlist changes, and backgrounding. Provider filters persist. Cached catalogs appear while StreamX refreshes, for eligible providers and matching package versions. Search-only providers remain available in Search. Use **Options → Classic Home** to access the previous Home tools on phones.
+- **Discover** shows the installed providers that expose categories for movies or television. Use the category, provider, year, and rating controls where the provider returns enough metadata. **Load more** appears when the provider advertises another page.
+- **Search** uses CloudStream’s provider search and suggestions. The title screen shows details and related titles supplied by the provider. TV titles can expose seasons and episodes.
+- **Library** uses CloudStream’s local profiles and playback persistence. **Profile** also opens settings, downloads, and extension management.
+- The **Media3 player** reuses CloudStream playback controls, progress tracking, and supported audio and subtitle selection. Source format and track availability depend on what the provider returns.
 
-**Please don't create illegal extensions or use any that host any copyrighted media.** For more details about our stance on the DMCA and EUCD, you can read about it on our organization: [reCloudStream](https://github.com/recloudstream)
+## Extension model and trust
 
-#### Important Copyright Note: 
+CloudStream repositories publish a manifest and plugin lists. Packages have a `manifest.json` and Android DEX code. CloudStream’s runtime reads the manifest with a `PathClassLoader` and invokes the package’s plugin entry point, which can register `MainAPI` providers, extractors, and player actions. StreamX keeps the original Kotlin package names and interfaces so compiled extensions can still link to them. Its separate Android application ID is `app.streamx.android`.
 
-Our documentation is unmaintained and open to contributions; therefore, apps and sources, extensions in recommended sources, and recommended apps are not officially moderated or endorsed by CloudStream; if you or another copyright owner identify an extension that breaches your copyright, please let us know. 
+StreamX stages HTTPS downloads, checks repository digests when supplied, verifies the archive layout, caps the package size, and requires confirmation before registering a new package digest. Approval is local to the installation. Startup rejects unapproved, changed, or disabled packages. The publisher’s repository controls its published digest. A digest provides integrity checking while users decide whether they trust that publisher. Third-party bytecode runs in the app process with access to its permissions, data and network. Prefer publishers you trust.
 
+## Technical limitations
 
-#### Features:
-+ **AdFree**, No ads whatsoever
-+ No tracking/analytics
-+ Bookmarks
-+ Phone and TV support
-+ Chromecast
-+ Extension system for personal customization
+- StreamX preserves the upstream `app`, `library`, `shared`, `desktopApp`, and `docs` modules and CloudStream’s local persistence. The brief’s feature-by-feature Gradle split, Room migration, Hilt wiring, and Retrofit client are outside this implementation.
+- Discovery relies on provider metadata and category names. Genre, language, upcoming releases, global trending, and recommendations vary by provider. StreamX does not ship a separate metadata catalog.
+- The phone dock has a raised Search button and five labeled destinations. Tapping a different destination moves the selection marker beneath the active label. The dock is drawn with a cached solid shape and has no drag gesture or backdrop processing.
+- The Home header has an expanding provider-search field. Featured posters share an element with the phone details backdrop when motion is enabled and the transition is supported. Details use a sampled artwork tint and the existing playback, cast and related-title views.
+- **Home → Options → Reduce motion** disables carousel auto-advance, StreamX parallax, the animated dock marker, and the featured poster shared transition. Most secondary screens continue to use the shared surface style. Live refraction on every control and end-to-end Android frame timing remain open.
+- The compatibility layer runs approved extensions in-process. It retains CloudStream’s existing failure handling. In-process execution cannot contain malicious extensions or prevent every provider crash.
+- Verification status and remaining device tests are recorded in `TESTING.md`.
 
+## License
 
-<a id="install_rules"></a>
-
-## Installation: 
-
-Our documentation provides the steps to install and configure CloudStream for your streaming needs.
-
-[Getting Started With CloudStream:](https://recloudstream.github.io/csdocs/)
-
-<a id="contributing"></a>
-
-## Contributing:
-We **happily** accept any contributions to our project. To find out where you can start contributing towards the project, please look [at our issues tab](/cloudstream/issues)
-
-
-
-<a id="issues"></a> 
- 
-### Issues: 
-While we **actively** accept issues and pull requests, we do require you fill out an [template](https://github.com/recloudstream/cloudstream/issues/new/choose) for issues. These include the following:
-
-<a id="bug_report"></a>
-
-- [Bug Report Template: ](https://github.com/recloudstream/cloudstream/issues/new?assignees=&labels=bug&projects=&template=application-bug.yml)
-  - For bug reports, we want as much info as possible, including your downloaded version of CloudeStream, device and updated version (if possible, current API),
-    expected behavior of the program, and the actual behavior that the program did, most importantly we require clear, reproducible steps of the bug. If your bug can't be       reproduced, it is unlikely we'll work on your issue.
-    
-<a id="enhancment"></a>
-  
-- [Feature Request Template: ](https://github.com/recloudstream/cloudstream/issues/new?assignees=&labels=enhancement&projects=&template=feature-request.yml)
-  - Before adding a feature request, please check to see if a feature request already has been requested.  
-
-
-### Extensions:
- 
-**Further details on creating extensions for CloudStream are found in our documentation.**
-
-[Guide: For Extension Developers](https://recloudstream.github.io/csdocs/devs/gettingstarted/) 
-
-<a id="contact_and_sources"></a>
-
-## Further Sources: 
-
-As well as providing clear install steps, our [website](https://dweb.link/ipns/cloudstream.on.fleek.co/) includes a wide variety of other tools, such as: 
-- [Troubleshooting](https://recloudstream.github.io/csdocs/troubleshooting/)
-- [Further CloudStream Repositories](https://recloudstream.github.io/csdocs/repositories/) 
-- Set-Up for other devices, such as:
-  - [Android TV](https://recloudstream.github.io/csdocs/other-devices/tv/)
-  - [Windows](https://recloudstream.github.io/csdocs/other-devices/windows/)
-  - [Linux](https://recloudstream.github.io/csdocs/other-devices/linux/)
-- And more...
-
-<a id="languages"> </a>  
-
-### Supported languages:
-
-Even if you can't contribute to the code or documentation, we always look for those who can contribute to translation and language support. Your contribution is exceptionally appreciated; you can check our translation from the figure below. 
-
-<a href="https://hosted.weblate.org/engage/cloudstream/">
-  <img src="https://hosted.weblate.org/widgets/cloudstream/-/app/multi-auto.svg" alt="Translation status" />
-</a>
+Based on CloudStream v4.9.1, commit `c92e0cf02eda0429fbb4b2fcea4b528cb65aa9fb`. StreamX modifications are distributed with corresponding source under GPL-3.0. See `LICENSE`, `NOTICE.md`, and the preserved upstream README. [CloudStream v4.9.1 source](https://github.com/recloudstream/cloudstream/tree/v4.9.1)

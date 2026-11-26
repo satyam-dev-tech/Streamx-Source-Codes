@@ -389,7 +389,7 @@
     <string name="encoding_error">এনকোডিং ত্রুটি</string>
     <string name="unsupported_error">অসমর্থিত ত্রুটি</string>
     <string name="episode_action_cast_mirror">কাস্ট মিরর</string>
-    <string name="episode_action_play_mirror">প্লে মিরর</string>"
+    <string name="episode_action_play_mirror">প্লে মিরর</string>
     <string name="show_rating">রেটিং লেবেল</string>
     <string name="show_episode_text">পর্বের বিবরণ</string>
     <string name="android_tv_interface_on_seek_settings">প্লেয়ারে প্রদর্শিত - স্কিপের পরিমাণ</string>

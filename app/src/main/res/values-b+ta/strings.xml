@@ -687,7 +687,7 @@
     <string name="install_prerelease">வெளியீட்டிற்கு முந்தைய பதிப்பை நிறுவவும்</string>
     <string name="prerelease_already_installed">முன் வெளியீடு ஏற்கனவே நிறுவப்பட்டுள்ளது.</string>
     <string name="prerelease_install_failed">முன் வெளியீட்டை நிறுவுவதில் தோல்வி.</string>
-    <string name="episode_action_play_mirror">கண்ணாடியை விளையாடு</string>"
+    <string name="episode_action_play_mirror">கண்ணாடியை விளையாடு</string>
     <string name="show_rating">மதிப்பீடு சிட்டை</string>
     <string name="show_episode_text">எபிசோட் உரை</string>
     <string name="video_info">மீடியா செய்தி</string>

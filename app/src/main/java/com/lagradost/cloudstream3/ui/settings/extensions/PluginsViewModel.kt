@@ -130,7 +130,8 @@ class PluginsViewModel : ViewModel() {
                         metadata.fileHash,
                         metadata.internalName,
                         repo.url,
-                        metadata.status != PROVIDER_STATUS_DOWN
+                        metadata.status != PROVIDER_STATUS_DOWN,
+                        requestApproval = true,
                     )
                 }.main { list ->
                     if (list.any { it }) {
@@ -182,7 +183,8 @@ class PluginsViewModel : ViewModel() {
                 metadata.fileHash,
                 metadata.internalName,
                 repositoryData.url,
-                isEnabled
+                isEnabled,
+                requestApproval = true,
             ) to message
         }
 

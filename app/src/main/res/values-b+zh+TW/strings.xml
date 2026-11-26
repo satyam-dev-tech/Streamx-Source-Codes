@@ -666,7 +666,7 @@
     <string name="install_prerelease">安裝提前發行版</string>
     <string name="prerelease_already_installed">已安裝提前發行版。</string>
     <string name="prerelease_install_failed">提前發行版安裝失敗。</string>
-    <string name="episode_action_play_mirror">鏡像播放</string>"
+    <string name="episode_action_play_mirror">鏡像播放</string>
     <string name="show_rating">評分標籤</string>
     <string name="show_episode_text">影劇文本</string>
     <string name="video_info">媒體資訊</string>

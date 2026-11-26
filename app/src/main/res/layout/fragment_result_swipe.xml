@@ -8,7 +8,7 @@
 
     <FrameLayout
             android:id="@+id/result_top_bar"
-            android:background="?attr/primaryGrayBackground"
+            android:background="@drawable/streamx_result_toolbar"
             android:paddingStart="@dimen/result_padding"
             android:paddingEnd="@dimen/result_padding"
             android:layout_width="match_parent"
@@ -21,14 +21,15 @@
                 android:layout_height="wrap_content">
             <ImageView
                     android:nextFocusRight="@id/result_mini_sync"
-                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:background="@drawable/streamx_player_glass"
+                    android:padding="11dp"
 
                     android:id="@+id/result_back"
                     android:clickable="true"
                     android:focusable="true"
 
-                    android:layout_width="30dp"
-                    android:layout_height="30dp"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
                     android:layout_gravity="center_vertical|start"
                     android:src="@drawable/ic_baseline_arrow_back_24"
                     android:contentDescription="@string/go_back"
@@ -56,6 +57,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="50dp"
                 android:id="@+id/media_route_button_holder"
+                android:layout_marginEnd="52dp"
                 android:animateLayoutChanges="true"
                 android:layout_gravity="center_vertical|end">
 
@@ -177,6 +179,18 @@
                     android:contentDescription="@string/result_open_in_browser"
                     app:tint="?attr/textColor" />
         </LinearLayout>
+        <ImageView
+            android:id="@+id/streamx_result_menu"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_gravity="end|center_vertical"
+            android:background="@drawable/streamx_player_glass"
+            android:clickable="true"
+            android:focusable="true"
+            android:padding="12dp"
+            android:src="@drawable/ic_baseline_more_vert_24"
+            android:contentDescription="@string/streamx_home_options"
+            app:tint="@color/white" />
     </FrameLayout>
 
     <FrameLayout

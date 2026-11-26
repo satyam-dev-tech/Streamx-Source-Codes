@@ -294,8 +294,9 @@
                             android:scaleType="centerCrop" />
 
                         <View
+                            android:id="@+id/streamx_result_ambient"
                             android:layout_width="match_parent"
-                            android:layout_height="60dp"
+                            android:layout_height="124dp"
                             android:layout_gravity="bottom"
                             android:background="@drawable/background_shadow" />
 

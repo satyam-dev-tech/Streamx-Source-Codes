@@ -179,6 +179,9 @@ import kotlinx.collections.immutable.PersistentList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toPersistentSet
+import com.lagradost.cloudstream3.plugins.ExtensionApproval
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
@@ -264,6 +267,7 @@ object ExtensionsScreen : Screen {
             when (effect) {
                 is ExtensionsEffect.RepositoryAdded -> {
                     highLight.value = effect.uuid
+                    viewModel.onAction(SelectRepository(effect.uuid))
                 }
             }
         }
@@ -945,6 +949,16 @@ object ExtensionsScreen : Screen {
         val isPluginDisabledByAuthor = plugin.info.status == PROVIDER_STATUS_DOWN
 
         if (extendedDialog) {
+            val extensionContext = LocalContext.current
+            val extensionFile = plugin.downloadLocation?.let { java.io.File(it) }
+            val scope = rememberCoroutineScope()
+            var enabled by remember(extensionFile) {
+                mutableStateOf(extensionFile?.let {
+                    ExtensionApproval.isEnabled(extensionContext, it)
+                } ?: false)
+            }
+            var changing by remember { mutableStateOf(false) }
+            var activationFailed by remember { mutableStateOf(false) }
             val dismissFocusRequester = remember { FocusRequester() }
             LaunchedEffect(Unit) {
                 if (isTv) {
@@ -975,6 +989,51 @@ object ExtensionsScreen : Screen {
                 },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small)) {
+                        if (extensionFile != null && !isPluginDisabledByAuthor) {
+                            val approval = ExtensionApproval
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(stringResource(R.string.streamx_extension_enabled))
+                                androidx.compose.material3.Switch(
+                                    checked = enabled,
+                                    enabled = !changing,
+                                    onCheckedChange = { requested ->
+                                        changing = true
+                                        scope.launch {
+                                            try {
+                                                val success = withContext(Dispatchers.IO) {
+                                                    if (requested) {
+                                                        val data = PluginManager.getPluginsOnline()
+                                                            .firstOrNull { it.filePath == extensionFile.absolutePath }
+                                                            ?: return@withContext false
+                                                        approval.setEnabled(extensionContext, extensionFile, true)
+                                                        val loaded = PluginManager.loadPlugin(extensionContext, extensionFile, data)
+                                                        if (!loaded) approval.setEnabled(extensionContext, extensionFile, false)
+                                                        loaded
+                                                    } else {
+                                                        approval.setEnabled(extensionContext, extensionFile, false)
+                                                        PluginManager.unloadPlugin(extensionFile.absolutePath)
+                                                        true
+                                                    }
+                                                }
+                                                if (success) enabled = requested
+                                                activationFailed = !success
+                                            } finally {
+                                                changing = false
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                            if (activationFailed) {
+                                Text(
+                                    stringResource(R.string.streamx_extension_activation_failed),
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
                         ProvideTextStyle(
                             LocalTextStyle.current.copy(
                                 color = MaterialTheme.colorScheme.onBackground,

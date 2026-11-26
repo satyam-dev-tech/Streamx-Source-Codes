@@ -694,7 +694,7 @@
     <string name="speedup_title">Alternar Velocidade do Pressionamento Longo</string>
     <string name="speedup_summary">Segure para duplicar a velocidade</string>
     <string name="no_account">Sem conta</string>
-    <string name="episode_action_play_mirror">Espelhar vídeo</string>"
+    <string name="episode_action_play_mirror">Espelhar vídeo</string>
     <string name="edit_profile_image_title">Editar Foto de Perfil</string>
     <string name="edit_profile_image_hint">Inserir URL de Foto de Perfil</string>
     <string name="edit_profile_image_error_empty">Nenhum URL Encontrado</string>

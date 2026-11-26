@@ -34,20 +34,25 @@
                               app:labelVisibilityMode="unlabeled"
 
                   -->
-        <com.google.android.material.bottomnavigation.BottomNavigationView
+        <com.lagradost.cloudstream3.ui.glass.DockNavigationView
             android:id="@+id/nav_view"
-            android:layout_height="@dimen/nav_view_height"
+            tools:viewBindingType="com.google.android.material.bottomnavigation.BottomNavigationView"
+            android:layout_height="@dimen/streamx_dock_height"
             android:layout_width="0dp"
-            app:labelVisibilityMode="unlabeled"
-            android:background="?attr/primaryGrayBackground"
+            app:labelVisibilityMode="labeled"
+            app:itemTextAppearanceInactive="@style/StreamXNavLabel"
+            app:itemTextAppearanceActive="@style/StreamXNavLabel"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="16dp"
+            android:layout_marginBottom="10dp"
 
-            app:itemIconTint="@color/item_select_color"
-            app:itemTextColor="@color/item_select_color"
+            app:itemIconTint="@color/streamx_nav_tint"
+            app:itemTextColor="@color/streamx_nav_tint"
 
             app:layout_constraintBottom_toBottomOf="parent"
-            app:layout_constraintLeft_toLeftOf="parent"
-            app:layout_constraintRight_toRightOf="parent"
-            app:menu="@menu/bottom_nav_menu" />
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:menu="@menu/streamx_bottom_nav" />
 
         <androidx.fragment.app.FragmentContainerView
             android:id="@+id/nav_host_fragment"

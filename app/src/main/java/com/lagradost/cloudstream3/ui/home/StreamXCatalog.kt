@@ -1,0 +1,236 @@
+package com.lagradost.cloudstream3.ui.home
+
+import android.app.Application
+import android.content.Context
+import android.util.AtomicFile
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.lagradost.cloudstream3.APIHolder.apis
+import com.lagradost.cloudstream3.AnimeSearchResponse
+import com.lagradost.cloudstream3.LoadResponse
+import com.lagradost.cloudstream3.MainActivity
+import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.MovieSearchResponse
+import com.lagradost.cloudstream3.Score
+import com.lagradost.cloudstream3.SearchQuality
+import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.TvSeriesSearchResponse
+import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.mvvm.Resource
+import com.lagradost.cloudstream3.plugins.PluginManager
+import com.lagradost.cloudstream3.ui.APIRepository
+import com.lagradost.cloudstream3.utils.AppContextUtils.filterProviderByPreferredMedia
+import com.lagradost.cloudstream3.utils.DataStoreHelper.ResumeWatchingResult
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+private val featureTypes = setOf(TvType.Movie, TvType.AnimeMovie, TvType.TvSeries, TvType.Anime, TvType.AsianDrama, TvType.Cartoon, TvType.Documentary)
+private const val CACHE_LIFETIME = 6 * 60 * 60 * 1000L
+
+internal data class HomeShelf(val provider: String, val label: String, val cards: List<CatalogCard>)
+
+@Serializable
+internal data class CatalogCard(
+    override val name: String,
+    override val url: String,
+    override val apiName: String,
+    override var type: TvType?,
+    override var posterUrl: String?,
+    val year: Int?,
+    val horizontal: Boolean,
+    override var score: Score?,
+    override var quality: SearchQuality?,
+    override var id: Int? = null,
+    @kotlinx.serialization.Transient override var posterHeaders: Map<String, String>? = null,
+) : SearchResponse {
+    val identity: List<String>
+        get() = if (year != null && type != null) {
+            listOf(type.toString(), year.toString(), name.trim().replace(Regex("\\s+"), " ").lowercase())
+        } else {
+            listOf(apiName, url)
+        }
+}
+
+@Serializable
+private data class StoredShelf(val label: String, val cards: List<CatalogCard>)
+
+@Serializable
+private data class StoredCatalog(val stamp: String, val savedAt: Long, val shelves: List<StoredShelf>)
+
+internal data class StreamXHomeState(
+    val providers: List<String> = emptyList(),
+    val searchableOnly: List<String> = emptyList(),
+    val shelves: List<HomeShelf> = emptyList(),
+    val loading: Boolean = true,
+    val failed: Boolean = false,
+)
+
+internal class StreamXHomeViewModel(application: Application) : AndroidViewModel(application) {
+    private val preferences = application.getSharedPreferences("streamx_home", Context.MODE_PRIVATE)
+    private val cacheDir = File(application.cacheDir, "streamx_catalog")
+    private val manualRefresh = MutableStateFlow(0)
+    private val _catalog = MutableStateFlow(StreamXHomeState())
+    val catalog = _catalog.asStateFlow()
+    private val _selected = MutableStateFlow(preferences.getString("provider", null))
+    val selected = _selected.asStateFlow()
+    private val _resume = MutableStateFlow<List<ResumeWatchingResult>>(emptyList())
+    val resume = _resume.asStateFlow()
+    private val slots = Semaphore(3)
+    private var resumeJob: Job? = null
+    private val onHomeReload: (Boolean) -> Unit = { reload() }
+
+    init {
+        MainActivity.reloadHomeEvent += onHomeReload
+        viewModelScope.launch {
+            combine(PluginManager.providerRevision, manualRefresh) { revision, request -> revision to request }
+                .collectLatest { refreshCatalog() }
+        }
+    }
+
+    fun select(provider: String?) {
+        _selected.value = provider
+        preferences.edit().putString("provider", provider).apply()
+    }
+
+    fun reload() {
+        manualRefresh.update { it + 1 }
+        readResume()
+    }
+
+    fun readResume() {
+        viewModelScope.launch {
+            resumeJob?.cancel()
+            resumeJob = launch {
+                _resume.value = HomeViewModel.getResumeWatching().orEmpty()
+            }
+        }
+    }
+
+    override fun onCleared() {
+        MainActivity.reloadHomeEvent -= onHomeReload
+        super.onCleared()
+    }
+
+    suspend fun details(card: SearchResponse): LoadResponse? {
+        val api = apis.firstOrNull { it.name == card.apiName } ?: return null
+        return withContext(Dispatchers.IO) {
+            (APIRepository(api).load(card.url) as? Resource.Success)?.value
+        }
+    }
+
+    private suspend fun refreshCatalog() = coroutineScope {
+        val active = getApplication<Application>().filterProviderByPreferredMedia(hasHomePageIsRequired = false)
+            .distinctBy { it.name }.filter { api ->
+            api.supportedTypes.any { it in featureTypes }
+        }
+        val browseable = active.filter { it.hasMainPage && it.mainPage.isNotEmpty() }
+        val names = browseable.map { it.name }
+        val cached = withContext(Dispatchers.IO) {
+            browseable.associate { api -> api.name to readCache(api) }
+        }
+        _catalog.value = StreamXHomeState(
+            providers = names,
+            searchableOnly = active.filterNot { it.name in names }.map { it.name },
+            shelves = names.flatMap { cached[it].orEmpty() },
+            loading = browseable.isNotEmpty(),
+        )
+
+        var errors = 0
+        val shelves = cached.toMutableMap()
+        browseable.map { api ->
+            async {
+                val fresh = slots.withPermit { withContext(Dispatchers.IO) { fetch(api) } }
+                if (fresh == null) {
+                    errors++
+                } else {
+                    shelves[api.name] = fresh
+                }
+                _catalog.update { it.copy(shelves = names.flatMap { name -> shelves[name].orEmpty() }) }
+            }
+        }.awaitAll()
+        _catalog.update { it.copy(loading = false, failed = errors != 0) }
+    }
+
+    private suspend fun fetch(api: MainAPI): List<HomeShelf>? {
+        val repository = APIRepository(api)
+        // Use the provider's request scheduling, which honors sequential homepage implementations.
+        val result = repository.getMainPage(1) as? Resource.Success ?: return null
+        val shelves = result.value.filterNotNull().flatMap { page ->
+            page.items.mapNotNull { shelf ->
+                val cards = shelf.list.asSequence()
+                    .filter { it.type == null || it.type in featureTypes }
+                    .filter { it.name.isNotBlank() && it.url.isNotBlank() }
+                    .map { it.toCatalogCard(shelf.isHorizontalImages) }
+                    .distinctBy { it.identity }.take(36).toList()
+                cards.takeIf { it.isNotEmpty() }?.let { HomeShelf(api.name, shelf.name, it) }
+            }
+        }.take(24)
+        writeCache(api, shelves)
+        return shelves
+    }
+
+    private fun stamp(api: MainAPI): String = listOf(
+        api.name, api.mainUrl, api.lang, api.sourcePlugin,
+        api.sourcePlugin?.let { File(it).lastModified() },
+    ).joinToString("\u0000")
+
+    private fun cacheFile(api: MainAPI) = AtomicFile(File(cacheDir, api.name.hashCode().toUInt().toString(16) + ".json"))
+
+    private fun readCache(api: MainAPI): List<HomeShelf> = runCatching {
+        val cache = Json.decodeFromString<StoredCatalog>(cacheFile(api).readFully().decodeToString())
+        check(cache.stamp == stamp(api) && System.currentTimeMillis() - cache.savedAt in 0..CACHE_LIFETIME)
+        cache.shelves.map { HomeShelf(api.name, it.label, it.cards) }.filter { it.cards.isNotEmpty() }
+    }.getOrDefault(emptyList())
+
+    private fun writeCache(api: MainAPI, shelves: List<HomeShelf>) {
+        runCatching {
+            cacheDir.mkdirs()
+            val stored = StoredCatalog(stamp(api), System.currentTimeMillis(), shelves.map { shelf ->
+                StoredShelf(shelf.label, shelf.cards.filter { it.posterHeaders.isNullOrEmpty() })
+            })
+            val file = cacheFile(api)
+            val stream = file.startWrite()
+            try {
+                stream.write(Json.encodeToString(stored).encodeToByteArray())
+                file.finishWrite(stream)
+            } catch (error: Exception) {
+                file.failWrite(stream)
+                throw error
+            }
+        }
+    }
+}
+
+private fun SearchResponse.toCatalogCard(horizontal: Boolean) = CatalogCard(
+    name = name,
+    url = url,
+    apiName = apiName,
+    type = type,
+    posterUrl = posterUrl,
+    year = when (this) {
+        is MovieSearchResponse -> year
+        is TvSeriesSearchResponse -> year
+        is AnimeSearchResponse -> year
+        else -> null
+    },
+    horizontal = horizontal,
+    score = score,
+    quality = quality,
+    id = id,
+    posterHeaders = posterHeaders,
+)

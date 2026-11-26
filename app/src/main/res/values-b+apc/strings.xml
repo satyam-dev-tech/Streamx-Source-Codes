@@ -686,7 +686,7 @@
     <string name="install_prerelease">نزل النسخة التجريبية من الآپ</string>
     <string name="prerelease_already_installed">أصلًا عندك النسخة التجريبية.</string>
     <string name="prerelease_install_failed">فشل تنزيل النسخة التجريبية.</string>
-    <string name="episode_action_play_mirror">ستعمل مصدر بديل</string>"
+    <string name="episode_action_play_mirror">ستعمل مصدر بديل</string>
     <string name="show_episode_text">كتيبة الحلقة</string>
     <string name="edit_profile_image_error_empty">م لقينا الرابط</string>
     <string name="edit_profile_image_error_invalid">الرابط أو الصورة مش صالحة</string>

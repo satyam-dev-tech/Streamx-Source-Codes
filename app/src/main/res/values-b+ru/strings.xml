@@ -688,7 +688,7 @@
     <string name="action_remove_mark_watched_up_to_this_episode">Удалить просмотренное до этой серии</string>
     <string name="action_reload">Перезагрузка</string>
     <string name="reload_provider">Перезагрузить провайдер</string>
-    <string name="episode_action_play_mirror">Запустить зеркало</string>"
+    <string name="episode_action_play_mirror">Запустить зеркало</string>
     <string name="name">Имя</string>
     <string name="resolution_and_name">Резолюция и название</string>
     <string name="subs_subtitle_alignment">Выравнивание Субтитров</string>

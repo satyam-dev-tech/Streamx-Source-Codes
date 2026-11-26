@@ -684,7 +684,7 @@
     <string name="action_remove_mark_watched_up_to_this_episode">הסר סימון נצפה עד פרק זה</string>
     <string name="action_reload">נטען מחדש</string>
     <string name="reload_provider">טען מחדש את הספק</string>
-    <string name="episode_action_play_mirror">נגן מראה</string>"
+    <string name="episode_action_play_mirror">נגן מראה</string>
     <string name="name">שם</string>
     <string name="resolution_and_name">רזולוציה ושם</string>
     <string name="subs_subtitle_alignment">יישור הכתוביות</string>

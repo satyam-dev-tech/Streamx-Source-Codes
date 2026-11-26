@@ -43,6 +43,12 @@ class ExceptionHandler(
     val onError: (() -> Unit)
 ) : Thread.UncaughtExceptionHandler {
 
+    private val startupRestartMarker = errorFile.resolveSibling("startup_restart_attempted")
+
+    fun startupFinished() {
+        startupRestartMarker.delete()
+    }
+
     override fun uncaughtException(thread: Thread, error: Throwable) {
         try {
             val threadId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
@@ -60,7 +66,7 @@ class ExceptionHandler(
         } catch (_: FileNotFoundException) {
         }
         try {
-            onError()
+            if (startupRestartMarker.createNewFile()) onError()
         } catch (_: Exception) {
         }
         exitProcess(1)

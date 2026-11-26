@@ -650,7 +650,7 @@
     <string name="prerelease_already_installed">Pre-releaseversie is al geïnstaleerd.</string>
     <string name="prerelease_install_failed">Installatie van de pre-release is mislukt.</string>
     <string name="episode_action_cast_mirror">Schermspiegeling</string>
-    <string name="episode_action_play_mirror">Spiegeling spelen</string>"
+    <string name="episode_action_play_mirror">Spiegeling spelen</string>
     <string name="show_rating">Beoordelingslabel</string>
     <string name="show_episode_text">Afleveringstekst</string>
     <string name="test_extensions_summary">Deze test is alleen bedoeld voor ontwikkelaars en bevestigt noch ontkent de werking van een extensie.</string>

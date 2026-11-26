@@ -1,0 +1,54 @@
+<resources>
+    <color name="streamx_background">#050507</color>
+    <string name="streamx_brand" translatable="false">StreamX</string>
+    <string name="streamx_tagline">Beyond Entertainment.</string>
+    <string name="streamx_discover">Discover</string>
+    <string name="streamx_profile">Profile</string>
+    <string name="streamx_extension_approval">Run %1$s?</string>
+    <string name="streamx_extension_risk">Source: %1$s\n\nOnly continue if you trust this publisher and are authorized to access the content. Extensions run with StreamX’s permissions and can access its app data and the network. Approval applies only to this file version.\n\n%2$s</string>
+    <string name="streamx_extension_run">Approve and run</string>
+    <string name="streamx_extension_enabled">Extension enabled</string>
+    <string name="streamx_extension_activation_failed">Could not load this extension. Reinstall to review and approve the package again.</string>
+    <string name="streamx_movies">Movies</string>
+    <string name="streamx_series">TV Shows</string>
+    <string name="streamx_rating_filter">Rated 7+</string>
+    <string name="streamx_no_catalog">Add an authorized provider with a browsable catalog.</string>
+    <string name="streamx_manage_extensions">Manage extensions</string>
+    <string name="streamx_catalog_retry">Provider unavailable · retry</string>
+    <string name="streamx_catalog_more">Load more</string>
+    <string name="streamx_catalog_empty">No titles match these filters.</string>
+    <string name="streamx_all_years">All years</string>
+    <string name="streamx_about">About StreamX</string>
+    <string name="streamx_license_summary">Version %1$s. Based on CloudStream and distributed under the GNU General Public License v3.</string>
+    <string name="streamx_licenses">Open-source licenses</string>
+    <string name="streamx_home_options">Options</string>
+    <string name="streamx_home_refresh">Refresh</string>
+    <string name="streamx_home_classic">Classic Home</string>
+    <string name="streamx_reduce_motion">Reduce motion</string>
+    <string name="streamx_all_providers">All providers</string>
+    <string name="streamx_home_add_provider">Install an authorized provider to browse movies and shows.</string>
+    <string name="streamx_home_search_only">Your enabled providers support search. They do not publish a homepage catalog.</string>
+    <string name="streamx_home_some_search_only">Additional providers are available in Search.</string>
+    <string name="streamx_home_partial">Some provider catalogs could not be refreshed.</string>
+    <string name="streamx_home_continue">Continue Watching</string>
+    <string name="streamx_home_featured">Featured</string>
+    <string name="streamx_home_play_now">Play now</string>
+    <string name="streamx_home_saved">Saved ✓</string>
+    <string name="streamx_home_watchlist">Watchlist +</string>
+    <string name="streamx_bookmark_unavailable">This title could not be loaded for the watchlist.</string>
+    <string name="streamx_home_trending">Trending Now</string>
+    <string name="streamx_home_popular_movies">Popular Movies</string>
+    <string name="streamx_home_latest">Latest Releases</string>
+    <string name="streamx_home_popular_shows">Popular TV Shows</string>
+    <string name="streamx_home_recent">Recently Added</string>
+    <string name="streamx_home_recommended">Recommended</string>
+    <style name="StreamXNavLabel" parent="TextAppearance.Material3.LabelMedium">
+        <item name="android:textSize">11sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+    <string name="streamx_runtime_minutes">%1$d min</string>
+    <string name="streamx_result_related">Related titles</string>
+    <dimen name="streamx_dock_height">90dp</dimen>
+    <string name="streamx_startup_error">StreamX could not load its home screen.</string>
+    <string name="streamx_startup_retry">Try again</string>
+</resources>

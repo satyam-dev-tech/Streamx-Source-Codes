@@ -11,6 +11,7 @@ import com.lagradost.cloudstream3.cmap
 import com.lagradost.cloudstream3.plugins.PLUGIN_VERSION_NOT_SET
 import com.lagradost.cloudstream3.plugins.PluginData
 import com.lagradost.cloudstream3.plugins.PluginManager
+import com.lagradost.cloudstream3.plugins.ExtensionApproval
 import com.lagradost.cloudstream3.plugins.PluginManager.deletePlugin
 import com.lagradost.cloudstream3.plugins.PluginManager.getPluginPath
 import com.lagradost.cloudstream3.plugins.PluginManager.unloadPlugin
@@ -174,51 +175,55 @@ object AndroidRepositoryManager : RepositoryManager {
             repositoryUrl = source.repositoryUrl
         )
 
-        /**
-         * Before we do anything that needs a network connection,
-         * we actually check if we need to update it
-         *
-         * Because if the file digest is correct, then why do we need to do a network connection?
-         * */
-        if (isFileDigest(file, source.digest)) {
-            return@withContext file.absolutePath
-        }
+        ExtensionApproval.requireHttps(source.pluginUrl)
+        if (!isFileDigest(file, source.digest) || !ExtensionApproval.isApproved(context, file)) {
+            val tempFile = File.createTempFile("extension-", ".cs3", context.cacheDir)
+            try {
+                val url = convertRawGitUrl(source.pluginUrl)
+                ExtensionApproval.requireHttps(url)
+                val response = app.get(url)
+                val http = response.okhttpResponse
+                check(http.isSuccessful && http.request.url.isHttps) { "Extension download failed." }
+                response.body.use { body ->
+                    tempFile.outputStream().use { output ->
+                        ApkUpdater.transfer(
+                            writeStream = output,
+                            readStream = body.byteStream(),
+                            length = source.size,
+                            downloadProgress = { bytes, total ->
+                                require(bytes <= ExtensionApproval.MAX_PACKAGE_BYTES) {
+                                    "Extension package exceeds size limit."
+                                }
+                                downloadProgress(bytes, total)
+                            },
+                            digest = source.digest,
+                        )
+                    }
+                }
+                if (source.digest != null && !isFileDigest(tempFile, source.digest)) {
+                    throw ErrorLoadingException("Extension digest did not match the repository.")
+                }
+                val digest = ExtensionApproval.request(
+                    context, tempFile, source.internalName, source.pluginUrl
+                ) ?: throw ErrorLoadingException("Extension approval cancelled")
 
-        val tempFile = File.createTempFile(file.name, ".tmp", context.cacheDir)
-
-        tempFile.outputStream().use { writeStream ->
-            app.get(convertRawGitUrl(source.pluginUrl)).body.use { body ->
-                val readStream = body.byteStream()
-                ApkUpdater.transfer(
-                    writeStream = writeStream,
-                    readStream = readStream,
-                    length = source.size,
-                    downloadProgress = downloadProgress,
-                    digest = source.digest
-                )
+                file.parentFile?.mkdirs()
+                try {
+                    Files.move(
+                        tempFile.toPath(), file.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE,
+                    )
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(tempFile.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+                unloadPlugin(file.absolutePath)
+                ExtensionApproval.save(context, file, digest)
+            } finally {
+                tempFile.delete()
             }
         }
 
-        // Always load the plugin
-        unloadPlugin(file.absolutePath)
-
-        file.delete() // delete if we somehow already have this downloaded?
-        file.parentFile?.mkdirs() // make the directories as Files.move needs this to work
-
-        try {
-            Files.move(
-                tempFile.toPath(),
-                file.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE
-            )
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(
-                tempFile.toPath(),
-                file.toPath(),
-                StandardCopyOption.REPLACE_EXISTING
-            )
-        }
+        if (!ExtensionApproval.isEnabled(context, file)) return@withContext file.absolutePath
 
         val result = PluginManager.loadPlugin(
             context = context,
@@ -263,7 +268,10 @@ object AndroidRepositoryManager : RepositoryManager {
     }
 
     override suspend fun deletePlugin(location: String) {
-        deletePlugin(File(location))
+        val file = File(location)
+        if (deletePlugin(file)) {
+            CommonActivity.activity?.let { ExtensionApproval.forget(it, file) }
+        }
     }
 
     override suspend fun deleteRepository(repository: RepositoryInfo) {

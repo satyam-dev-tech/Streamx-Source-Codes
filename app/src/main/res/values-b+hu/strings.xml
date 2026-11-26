@@ -605,7 +605,7 @@
     <string name="delete_message_multiple" formatted="true">Biztosan véglegesen szeretné törölni a következő tételeket?\n\n%s</string>
     <string name="delete_message_series_episodes" formatted="true">Biztosan véglegesen szeretné törölni a következő epizódokat?\n\n%2$s</string>
     <string name="delete_message_series_section" formatted="true">A következő sorozatok összes epizódját is véglegesen törli:\n\n%s</string>
-    <string name="episode_action_play_mirror">Lejátszás tükrözve</string>"
+    <string name="episode_action_play_mirror">Lejátszás tükrözve</string>
     <string name="show_rating">Értékelési címke</string>
     <string name="show_episode_text">Epizód szövege</string>
     <string name="pref_category_security">Biztonság</string>

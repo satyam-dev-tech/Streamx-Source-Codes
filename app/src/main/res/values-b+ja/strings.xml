@@ -677,7 +677,7 @@
     <string name="download_time_left_hour_min_sec_format" formatted="true">%1$d時間 %2$d分 %3$d秒</string>
     <string name="download_time_left_min_sec_format" formatted="true">%1$d分 %2$d秒</string>
     <string name="download_time_left_sec_format" formatted="true">%1$d秒</string>
-    <string name="episode_action_play_mirror">ミラーを再生</string>"
+    <string name="episode_action_play_mirror">ミラーを再生</string>
     <string name="show_rating">評価</string>
     <string name="no_account">アカウントなし</string>
     <string name="edit_profile_image_title">プロフィール画像を編集</string>

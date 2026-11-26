@@ -688,7 +688,7 @@
     <string name="action_remove_mark_watched_up_to_this_episode">Removar marcação de assistido até esse episódio</string>
     <string name="action_reload">Recarregar</string>
     <string name="reload_provider">Provedor de Recarregamento</string>
-    <string name="episode_action_play_mirror">Reproduzir do servidor alternativo</string>"
+    <string name="episode_action_play_mirror">Reproduzir do servidor alternativo</string>
     <string name="name">Nome</string>
     <string name="resolution_and_name">Resolução e nome</string>
     <string name="subs_subtitle_alignment">Alinhamento da Legenda</string>

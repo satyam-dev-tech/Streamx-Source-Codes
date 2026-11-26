@@ -295,7 +295,7 @@
     <string name="episode_action_chromecast_mirror">Pasqyrim Chromecast</string>
     <string name="episode_action_cast_mirror">Pasqyrim Cast</string>
     <string name="episode_action_play_in_app">Luaj në aplikacion</string>
-    <string name="episode_action_play_mirror">Luaj pasqyrimin</string>"
+    <string name="episode_action_play_mirror">Luaj pasqyrimin</string>
     <string name="episode_action_play_in_format">Luaj në %s</string>
     <string name="episode_action_auto_download">Shkarko automatikisht</string>
     <string name="episode_action_download_mirror">Pasqyrim shkarkimi</string>

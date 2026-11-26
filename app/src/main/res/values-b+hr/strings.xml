@@ -706,7 +706,7 @@
     <string name="install_prerelease">Instaliraj predizdanje</string>
     <string name="prerelease_already_installed">Predizdanje je već instalirano.</string>
     <string name="prerelease_install_failed">Instalacija predizdanja nije uspjela.</string>
-    <string name="episode_action_play_mirror">Pokreni duplikat</string>"
+    <string name="episode_action_play_mirror">Pokreni duplikat</string>
     <string name="show_episode_text">Tekst epizode</string>
     <string name="name">Ime</string>
     <string name="resolution_and_name">Rezolucija i ime</string>

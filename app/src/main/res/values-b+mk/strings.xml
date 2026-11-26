@@ -691,7 +691,7 @@
     <string name="action_remove_mark_watched_up_to_this_episode">Избриши изгледано до оваа епизода</string>
     <string name="action_reload">Повторно вчитано</string>
     <string name="reload_provider">Повторно вчитај провајдер</string>
-    <string name="episode_action_play_mirror">Пушти друг линк</string>"
+    <string name="episode_action_play_mirror">Пушти друг линк</string>
     <string name="name">Име</string>
     <string name="resolution_and_name">Резолуција и име</string>
     <string name="subs_subtitle_alignment">Усогласување на превод</string>

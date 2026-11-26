@@ -150,7 +150,7 @@
     <string name="episode_action_chromecast_mirror">Duplica al Chromecast</string>
     <string name="episode_action_cast_mirror">Transmet la duplicació del vídeo</string>
     <string name="episode_action_play_in_app">Reprodueix a l\'aplicació</string>
-    <string name="episode_action_play_mirror">Reprodueix en duplicat</string>"
+    <string name="episode_action_play_mirror">Reprodueix en duplicat</string>
     <string name="episode_action_play_in_format">Reprodueix en %s</string>
     <string name="episode_action_auto_download">Descàrrega automàtica</string>
     <string name="episode_action_download_mirror">Descarrega el duplicat</string>

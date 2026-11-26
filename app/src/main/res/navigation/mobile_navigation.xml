@@ -4,6 +4,11 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/mobile_navigation"
     app:startDestination="@+id/navigation_home">
+    <fragment
+        android:id="@+id/navigation_discover"
+        android:name="com.lagradost.cloudstream3.ui.discover.StreamXDiscoverFragment"
+        android:label="@string/streamx_discover" />
+
     <action
         android:id="@+id/global_to_navigation_results_tv"
         app:destination="@id/navigation_results_tv"
@@ -288,6 +293,19 @@
             android:defaultValue="@null"
             app:argType="string" />
     </action>
+
+    <fragment
+        android:id="@+id/navigation_classic_home"
+        android:name="com.lagradost.cloudstream3.ui.home.HomeFragment"
+        android:label="@string/streamx_home_classic">
+        <argument
+            android:name="classicHome"
+            android:defaultValue="true"
+            app:argType="boolean" />
+        <action
+            android:id="@id/action_navigation_home_to_navigation_quick_search"
+            app:destination="@id/navigation_quick_search" />
+    </fragment>
 
     <fragment
         android:id="@+id/navigation_home"

@@ -763,7 +763,10 @@ class ResultViewModel2 : ViewModel() {
             ),
             bookmarkedData
         ) { shouldContinue: Boolean, duplicateIds: List<Int?> ->
-            if (!shouldContinue) return@checkAndWarnDuplicates
+            if (!shouldContinue) {
+                statusChangedCallback?.invoke(false)
+                return@checkAndWarnDuplicates
+            }
 
             if (duplicateIds.isNotEmpty()) {
                 duplicateIds.forEach { duplicateId ->
@@ -1099,6 +1102,7 @@ class ResultViewModel2 : ViewModel() {
             .setMessage(message)
             .setPositiveButton(R.string.duplicate_add, dialogClickListener)
             .setNegativeButton(R.string.duplicate_cancel, dialogClickListener)
+            .setOnCancelListener { checkDuplicatesCallback(false, emptyList()) }
             .setNeutralButton(replaceMessage, dialogClickListener)
             .show().setDefaultFocus()
     }

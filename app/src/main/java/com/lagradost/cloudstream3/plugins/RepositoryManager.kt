@@ -203,12 +203,28 @@ object RepositoryManager {
             // Prevent corrupting the plugin file if the operation fails
             val tempFile = File.createTempFile(file.name, ".tmp", context.cacheDir)
 
-            val body = app.get(convertRawGitUrl(pluginUrl)).okhttpResponse.body
-
-            body.byteStream().use { body ->
-                tempFile.outputStream().use { fileSteam ->
-                    body.copyTo(fileSteam)
+            val url = convertRawGitUrl(pluginUrl)
+            ExtensionApproval.requireHttps(url)
+            try {
+                app.get(url).okhttpResponse.use { response ->
+                    check(response.isSuccessful && response.request.url.isHttps)
+                    response.body.byteStream().use { body ->
+                        tempFile.outputStream().use { output ->
+                            val buffer = ByteArray(8192)
+                            var total = 0L
+                            while (true) {
+                                val count = body.read(buffer)
+                                if (count < 0) break
+                                total += count
+                                require(total <= 64L * 1024 * 1024) { "Extension package exceeds size limit." }
+                                output.write(buffer, 0, count)
+                            }
+                        }
+                    }
                 }
+            } catch (e: Exception) {
+                tempFile.delete()
+                throw e
             }
 
             if (expectedFileHash != null) {

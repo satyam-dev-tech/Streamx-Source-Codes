@@ -21,6 +21,8 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -145,7 +147,6 @@ object SettingsFragmentScreen : Screen {
             screen = SettingsUpdatesScreen,
             icon = R.drawable.mobile_arrow_down_24px,
             subtitle = persistentListOf(
-                R.string.pref_category_app_updates,
                 R.string.pref_category_backup,
                 R.string.pref_category_extensions,
                 R.string.pref_category_actions
@@ -160,6 +161,13 @@ object SettingsFragmentScreen : Screen {
                 R.string.pref_category_accounts,
                 R.string.pref_category_security
             )
+        ),
+        SettingsNavigation(
+            title = R.string.title_downloads,
+            navigation = R.id.navigation_downloads,
+            screen = null,
+            icon = R.drawable.netflix_download,
+            subtitle = persistentListOf(),
         ),
         SettingsNavigation(
             title = R.string.pref_category_extensions,
@@ -271,6 +279,7 @@ object SettingsFragmentScreen : Screen {
                             screens.forEach { settingsTab ->
                                 SettingsTab(settingsTab)
                             }
+                            AboutStreamX()
                             BuildStamp()
                         }
                     })
@@ -426,6 +435,54 @@ object SettingsFragmentScreen : Screen {
                 SearchableSettings.highlightKey = null
                 activity?.navigate(settingsTab.navigation)
             })
+    }
+
+    @Composable
+    private fun AboutStreamX() {
+        val context = LocalContext.current
+        var license by remember { mutableStateOf<String?>(null) }
+        var about by remember { mutableStateOf(false) }
+        TextButton(onClick = { about = true }) {
+            Text(stringResource(R.string.streamx_about))
+        }
+        if (about) {
+            AlertDialog(
+                onDismissRequest = {
+                    about = false
+                    license = null
+                },
+                title = { Text(stringResource(R.string.streamx_about)) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(stringResource(R.string.streamx_tagline))
+                        Text(stringResource(R.string.streamx_license_summary, BuildConfig.VERSION_NAME))
+                        license?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        about = false
+                        license = null
+                    }) {
+                        Text(stringResource(R.string.dismiss))
+                    }
+                },
+                dismissButton = {
+                    if (license == null) {
+                        TextButton(onClick = {
+                            val files = listOf(
+                                "streamx-license.txt", "mihon-license.txt", "colorpicker-license.txt",
+                            )
+                            license = files.joinToString("\n\n") { name ->
+                                context.assets.open(name).bufferedReader().use { it.readText() }
+                            }
+                        }) {
+                            Text(stringResource(R.string.streamx_licenses))
+                        }
+                    }
+                },
+            )
+        }
     }
 
     @Composable

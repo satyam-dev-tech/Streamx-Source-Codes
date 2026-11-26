@@ -702,7 +702,7 @@
     <string name="action_remove_mark_watched_up_to_this_episode">Hapus penandaan telah ditonton hingga episode ini</string>
     <string name="action_reload">Dimuat Ulang</string>
     <string name="reload_provider">Muat Ulang Penyedia</string>
-    <string name="episode_action_play_mirror">Putar mirror</string>"
+    <string name="episode_action_play_mirror">Putar mirror</string>
     <string name="name">Nama</string>
     <string name="resolution_and_name">Resolusi dan nama</string>
     <string name="subs_subtitle_alignment">Penyelarasan Subtitel</string>
