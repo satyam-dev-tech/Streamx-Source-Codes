@@ -776,16 +776,8 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     private fun NavDestination.matchDestination(@IdRes destId: Int): Boolean =
         hierarchy.any { it.id == destId }
 
-    private var lastNavTime = 0L
     private fun onNavDestinationSelected(item: MenuItem, navController: NavController): Boolean {
         if (supportFragmentManager.isStateSaved) return false
-        val usesDock = binding?.navView is AdaptiveGlassNavigation &&
-            !isLandscape()
-        if (!usesDock) {
-            val currentTime = android.os.SystemClock.uptimeMillis()
-            if (currentTime - lastNavTime < 400) return false
-            lastNavTime = currentTime
-        }
 
         val destinationId = item.itemId
 
@@ -823,10 +815,17 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
 
         val builder = NavOptions.Builder().setLaunchSingleTop(true).setRestoreState(true)
         if (!com.lagradost.cloudstream3.ui.glass.GlassMotion.reduced(this)) {
-            builder.setEnterAnim(R.anim.streamx_nav_enter)
-                .setExitAnim(R.anim.streamx_nav_exit)
-                .setPopEnterAnim(R.anim.streamx_nav_pop_enter)
-                .setPopExitAnim(R.anim.streamx_nav_pop_exit)
+            if (destinationId == R.id.navigation_settings) {
+                builder.setEnterAnim(R.anim.streamx_nav_enter)
+                    .setExitAnim(R.anim.streamx_nav_exit)
+                    .setPopEnterAnim(R.anim.streamx_nav_pop_enter)
+                    .setPopExitAnim(R.anim.streamx_nav_pop_exit)
+            } else {
+                builder.setEnterAnim(R.animator.streamx_crossfade_in)
+                    .setExitAnim(R.animator.streamx_crossfade_out)
+                    .setPopEnterAnim(R.animator.streamx_crossfade_in)
+                    .setPopExitAnim(R.animator.streamx_crossfade_out)
+            }
         }
         if (item.order and Menu.CATEGORY_SECONDARY == 0) {
             builder.setPopUpTo(

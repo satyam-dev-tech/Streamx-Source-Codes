@@ -449,6 +449,7 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
             }
 
             override fun onQueryTextChange(newText: String): Boolean {
+                searchViewModel.restoredQueryText = newText
                 //searchViewModel.quickSearch(newText)
                 val showHistory = newText.isBlank()
                 if (showHistory) {
@@ -673,6 +674,9 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
                 arguments?.remove(SEARCH_QUERY)
                 savedInstanceState?.remove(SEARCH_QUERY)
                 MainActivity.nextSearchQuery = null
+            }
+            if (sq.isNullOrBlank() && searchViewModel.restoredQueryText.isNotBlank()) {
+                mainSearch.setQuery(searchViewModel.restoredQueryText, false)
             }
         }
 

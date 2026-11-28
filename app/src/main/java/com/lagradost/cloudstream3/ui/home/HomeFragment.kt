@@ -613,7 +613,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
         }
     }
 
-    private val streamXHome by viewModels<StreamXHomeViewModel>()
+    private val streamXHome by activityViewModels<StreamXHomeViewModel>()
     private val streamXBookmarks by viewModels<ResultViewModel2>()
 
     private fun useStreamXHome() = isLayout(PHONE) && arguments?.getBoolean("classicHome") != true
@@ -650,6 +650,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
     ): View? {
         if (useStreamXHome()) {
             return ComposeView(requireContext()).apply {
+                id = R.id.streamx_home_content
                 setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
                 setContent {
                     CloudStreamThemeAppSettings {

@@ -7,8 +7,6 @@ import com.lagradost.cloudstream3.utils.ImageLoader.loadImage
 import com.lagradost.cloudstream3.utils.DataStoreHelper
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -23,6 +21,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateDpAsState
@@ -71,6 +70,7 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.res.colorResource
 import com.lagradost.cloudstream3.ui.glass.GlassToolbar
 import com.lagradost.cloudstream3.ui.glass.GlassToolbarAction
+import com.lagradost.cloudstream3.ui.glass.GlassToolbarMenu
 import com.lagradost.cloudstream3.ui.glass.LocalGlassTint
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -128,6 +128,11 @@ internal fun StreamXHome(
     val scope = rememberCoroutineScope()
     var reducedMotion by remember { mutableStateOf(GlassMotion.reduced(context)) }
     var showOptions by remember { mutableStateOf(false) }
+    var pressedToolbarAction by remember { mutableStateOf<Int?>(null) }
+    fun updateToolbarPress(index: Int, pressed: Boolean) {
+        if (pressed) pressedToolbarAction = index
+        else if (pressedToolbarAction == index) pressedToolbarAction = null
+    }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val active = selected?.takeIf { it in catalog.providers }
@@ -225,13 +230,13 @@ internal fun StreamXHome(
                                 color = Color.White,
                             )
                             Box {
-                                GlassToolbar(scene, sceneOrigin, glassTint) {
-                                    GlassToolbarAction(stringResource(R.string.title_search), reducedMotion, {
+                                GlassToolbar(scene, sceneOrigin, glassTint, pressedToolbarAction, showOptions, reducedMotion) {
+                                    GlassToolbarAction(stringResource(R.string.title_search), reducedMotion, { updateToolbarPress(0, it) }, {
                                         searchExpanded = !searchExpanded
                                     }) {
                                         Icon(painterResource(R.drawable.search_icon), null, Modifier.size(22.dp), tint = Color.White)
                                     }
-                                    GlassToolbarAction(stringResource(R.string.streamx_profile), reducedMotion, profile) {
+                                    GlassToolbarAction(stringResource(R.string.streamx_profile), reducedMotion, { updateToolbarPress(1, it) }, profile) {
                                         if (avatar == null) {
                                             Icon(painterResource(R.drawable.ic_outline_account_circle_24), null,
                                                 Modifier.size(23.dp), tint = Color.White)
@@ -248,19 +253,19 @@ internal fun StreamXHome(
                                             )
                                         }
                                     }
-                                    GlassToolbarAction(stringResource(R.string.streamx_home_options), reducedMotion, {
+                                    GlassToolbarAction(stringResource(R.string.streamx_home_options), reducedMotion, { updateToolbarPress(2, it) }, {
                                         showOptions = true
                                     }) {
                                         Icon(painterResource(R.drawable.ic_baseline_more_vert_24), null,
                                             Modifier.size(23.dp).rotate(90f), tint = Color.White)
                                     }
                                 }
-                                DropdownMenu(
+                                GlassToolbarMenu(
                                     expanded = showOptions,
+                                    reduced = reducedMotion,
+                                    background = background,
+                                    tint = glassTint,
                                     onDismissRequest = { showOptions = false },
-                                    shape = RoundedCornerShape(20.dp),
-                                    containerColor = lerp(background, glassTint.value, .84f),
-                                modifier = Modifier.widthIn(min = 190.dp),
                                 ) {
                                     DropdownMenuItem(text = { Text(stringResource(R.string.streamx_manage_extensions), color = Color.White) }, onClick = {
                                         showOptions = false
@@ -287,8 +292,8 @@ internal fun StreamXHome(
                         }
                         AnimatedVisibility(
                             visible = searchExpanded,
-                            enter = if (reducedMotion) fadeIn(snap()) else expandHorizontally(expandFrom = Alignment.End) + fadeIn(),
-                            exit = if (reducedMotion) fadeOut(snap()) else shrinkHorizontally(shrinkTowards = Alignment.End) + fadeOut(),
+                            enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(145)) + slideInVertically(tween(145)) { -it / 6 },
+                            exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(125)) + slideOutVertically(tween(125)) { -it / 6 },
                         ) {
                             FeaturedSearchField(searchQuery, { searchQuery = it }) {
                                 searchExpanded = false

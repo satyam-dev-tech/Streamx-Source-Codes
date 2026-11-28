@@ -64,6 +64,7 @@ class SearchViewModel : ViewModel() {
      * @see [HomeViewModel.expandable] */
     private val expandableSearches: MutableMap<String, ExpandableSearchList> = mutableMapOf()
 
+    internal var restoredQueryText = ""
     private var currentSearchIndex = 0
     private var onGoingSearch: Job? = null
 

@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.ui.discover
 
 import android.os.Bundle
+import android.util.LruCache
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -32,6 +33,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.Fragment
+import androidx.fragment.app.activityViewModels
+import androidx.lifecycle.ViewModel
 import androidx.navigation.fragment.findNavController
 import coil3.compose.AsyncImage
 import coil3.network.NetworkHeaders
@@ -40,6 +43,7 @@ import coil3.request.ImageRequest
 import com.lagradost.cloudstream3.APIHolder.apis
 import com.lagradost.cloudstream3.AnimeSearchResponse
 import com.lagradost.cloudstream3.MovieSearchResponse
+import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.TvSeriesSearchResponse
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.plugins.PluginManager
@@ -56,12 +60,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class StreamXDiscoverFragment : Fragment() {
+    private val catalog by activityViewModels<DiscoverCatalogViewModel>()
+
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, state: Bundle?): View =
         ComposeView(requireContext()).apply {
+            id = R.id.streamx_discover_content
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 CloudStreamThemeAppSettings {
                     Discover(
+                        catalog = catalog,
                         manageProviders = {
                             findNavController().navigate(R.id.action_navigation_global_to_navigation_settings_extensions)
                         },
@@ -72,11 +80,23 @@ class StreamXDiscoverFragment : Fragment() {
         }
 }
 
+internal data class DiscoverCatalogPage(
+    val page: Int,
+    val items: List<SearchResponse>,
+    val hasMore: Boolean,
+)
+
+internal class DiscoverCatalogViewModel : ViewModel() {
+    val shelves = object : LruCache<Pair<MainAPI, Int>, DiscoverCatalogPage>(1_200) {
+        override fun sizeOf(key: Pair<MainAPI, Int>, value: DiscoverCatalogPage) = value.items.size + 1
+    }
+}
+
 private val movies = setOf(TvType.Movie, TvType.AnimeMovie)
 private val series = setOf(TvType.TvSeries, TvType.AsianDrama, TvType.Anime, TvType.Cartoon, TvType.OVA)
 
 @Composable
-private fun Discover(manageProviders: () -> Unit, open: (SearchResponse) -> Unit) {
+private fun Discover(catalog: DiscoverCatalogViewModel, manageProviders: () -> Unit, open: (SearchResponse) -> Unit) {
     var shows by rememberSaveable { mutableStateOf(false) }
     var providerName by rememberSaveable { mutableStateOf<String?>(null) }
     var minRating by rememberSaveable { mutableIntStateOf(0) }
@@ -84,9 +104,13 @@ private fun Discover(manageProviders: () -> Unit, open: (SearchResponse) -> Unit
     val revision by PluginManager.providerRevision.collectAsState()
     val activeProviders = remember(revision) { apis.toList() }
     val reduced = GlassMotion.reduced(LocalContext.current)
-    val providers = activeProviders.filter { api ->
-        api.hasMainPage && api.mainPage.isNotEmpty() && api.supportedTypes.any { it in types }
-    }.distinctBy { it.name }
+    val providers = remember(activeProviders, types) {
+        activeProviders.filter { api ->
+            PluginManager.isProviderReady(api) && PluginManager.guardProvider(api, "Discover catalog") {
+                api.hasMainPage && api.mainPage.isNotEmpty() && api.supportedTypes.any { it in types }
+            } == true
+        }.distinctBy { it.name }
+    }
     val provider = providers.firstOrNull { it.name == providerName } ?: providers.firstOrNull()
 
     Column(
@@ -119,9 +143,9 @@ private fun Discover(manageProviders: () -> Unit, open: (SearchResponse) -> Unit
                     )
                 }
             }
-            key(provider, shows) {
+            key(provider.name, shows) {
                 val repository = remember(provider) { APIRepository(provider) }
-                Catalog(repository, types, minRating, open)
+                Catalog(provider, repository, catalog, types, minRating, open)
             }
         }
     }
@@ -129,20 +153,29 @@ private fun Discover(manageProviders: () -> Unit, open: (SearchResponse) -> Unit
 
 @Composable
 private fun Catalog(
+    provider: MainAPI,
     repository: APIRepository,
+    catalog: DiscoverCatalogViewModel,
     types: Set<TvType>,
     minRating: Int,
     open: (SearchResponse) -> Unit,
 ) {
     var category by rememberSaveable { mutableIntStateOf(0) }
+    if (category !in repository.mainPage.indices) {
+        LaunchedEffect(repository, category) { category = 0 }
+        return
+    }
     key(category) {
-        var page by remember { mutableIntStateOf(1) }
-        var retry by remember { mutableIntStateOf(0) }
-        var results by remember { mutableStateOf(emptyList<SearchResponse>()) }
-        var more by remember { mutableStateOf(false) }
-        var loading by remember { mutableStateOf(true) }
-        var error by remember { mutableStateOf(false) }
+        val cacheKey = provider to category
+        val cached = remember(cacheKey) { catalog.shelves.get(cacheKey) }
+        var page by remember(cacheKey) { mutableIntStateOf(cached?.page ?: 1) }
+        var retry by remember(cacheKey) { mutableIntStateOf(0) }
+        var results by remember(cacheKey) { mutableStateOf(cached?.items.orEmpty()) }
+        var more by remember(cacheKey) { mutableStateOf(cached?.hasMore ?: false) }
+        var loading by remember(cacheKey) { mutableStateOf(cached == null) }
+        var error by remember(cacheKey) { mutableStateOf(false) }
         LaunchedEffect(repository, category, page, retry) {
+            if (cached?.page == page && retry == 0) return@LaunchedEffect
             loading = true
             error = false
             val response = withContext(Dispatchers.IO) {
@@ -156,6 +189,7 @@ private fun Catalog(
                         section.items.flatMap { it.list }
                     }).distinctBy { it.apiName to it.url }
                     more = sections.any { it.hasNext }
+                    catalog.shelves.put(cacheKey, DiscoverCatalogPage(page, results, more))
                 }
                 else -> error = true
             }
