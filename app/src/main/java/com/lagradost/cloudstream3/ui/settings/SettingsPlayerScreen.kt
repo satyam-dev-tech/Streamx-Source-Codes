@@ -90,6 +90,22 @@ object SettingsPlayerScreen : SearchableSettings {
                         entries = players,
                     ),
 
+                    Preference.PreferenceItem.ListPreference(
+                        title = stringResource(R.string.streamx_streaming_mode),
+                        preference = settings.player.streamingMode,
+                        entries = mapOf(
+                            "auto" to stringResource(R.string.streamx_streaming_auto),
+                            "data_saver" to stringResource(R.string.streamx_streaming_saver),
+                            "balanced" to stringResource(R.string.streamx_streaming_balanced),
+                            "high" to stringResource(R.string.streamx_streaming_high),
+                        ),
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        title = stringResource(R.string.streamx_streaming_diagnostics),
+                        subtitle = stringResource(R.string.streamx_streaming_diagnostics_description),
+                        preference = settings.player.streamingDiagnostics,
+                    ),
+
                     Preference.PreferenceItem.TextPreference(
                         title = stringResource(R.string.source_priority),
                         subtitle = stringResource(R.string.source_priority_help),

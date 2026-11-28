@@ -1,0 +1,7 @@
+<resources>
+    <string name="streamx_purple_ribbon_path" translatable="false">M406,777 L712,453 C735,429 762,416 800,416 L874,416 L575,737 C550,764 522,777 483,777 Z</string>
+    <string name="streamx_silver_ribbon_path" translatable="false">M406,416 L480,416 C521,416 550,429 576,456 L874,777 L803,777 C763,777 733,764 709,738 Z</string>
+    <style name="StreamX.Starting" parent="AppTheme">
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+</resources>

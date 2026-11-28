@@ -1,4 +1,5 @@
 <resources>
+    <color name="streamx_glass_reflective_edge">#58DDEEFF</color>
     <color name="streamx_background">#050507</color>
     <string name="streamx_brand" translatable="false">StreamX</string>
     <string name="streamx_tagline">Beyond Entertainment.</string>
@@ -8,7 +9,7 @@
     <string name="streamx_extension_risk">Source: %1$s\n\nOnly continue if you trust this publisher and are authorized to access the content. Extensions run with StreamX’s permissions and can access its app data and the network. Approval applies only to this file version.\n\n%2$s</string>
     <string name="streamx_extension_run">Approve and run</string>
     <string name="streamx_extension_enabled">Extension enabled</string>
-    <string name="streamx_extension_activation_failed">Could not load this extension. Reinstall to review and approve the package again.</string>
+    <string name="streamx_extension_activation_failed">Could not load this extension. Review the extension status or reinstall an updated package.</string>
     <string name="streamx_movies">Movies</string>
     <string name="streamx_series">TV Shows</string>
     <string name="streamx_rating_filter">Rated 7+</string>
@@ -48,9 +49,22 @@
     </style>
     <string name="streamx_runtime_minutes">%1$d min</string>
     <string name="streamx_result_related">Related titles</string>
-    <dimen name="streamx_dock_height">90dp</dimen>
+    <dimen name="streamx_dock_height">72dp</dimen>
     <string name="streamx_startup_error">StreamX could not load its home screen.</string>
     <string name="streamx_startup_retry">Try again</string>
     <string name="streamx_result_sync">Tracking accounts</string>
     <string name="streamx_offline_file_missing">This download is unavailable.</string>
+    <string name="streamx_streaming_mode">Streaming quality</string>
+    <string name="streamx_streaming_auto">Auto</string>
+    <string name="streamx_streaming_saver">Data Saver</string>
+    <string name="streamx_streaming_balanced">Balanced</string>
+    <string name="streamx_streaming_high">High Quality</string>
+    <string name="streamx_streaming_diagnostics">Playback diagnostics</string>
+    <string name="streamx_streaming_diagnostics_description">Show playback and network measurements in the player</string>
+    <string name="streamx_crash_recovery_title">StreamX recovered from a crash</string>
+    <string name="streamx_crash_recovery_description">StreamX restarted. View the crash report for details.</string>
+    <string name="streamx_extension_quarantined">This extension was paused after a failure. Turn it on to retry, or install an updated version.</string>
+    <string name="streamx_resume_extensions">Resume extensions</string>
+    <string name="streamx_copy_report">Copy crash report</string>
+    <string name="streamx_extension_report">View extension error</string>
 </resources>

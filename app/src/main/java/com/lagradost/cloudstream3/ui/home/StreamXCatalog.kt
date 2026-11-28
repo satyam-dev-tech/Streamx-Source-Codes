@@ -27,6 +27,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -127,38 +128,50 @@ internal class StreamXHomeViewModel(application: Application) : AndroidViewModel
     }
 
     suspend fun details(card: SearchResponse): LoadResponse? {
-        val api = apis.firstOrNull { it.name == card.apiName } ?: return null
         return withContext(Dispatchers.IO) {
-            (APIRepository(api).load(card.url) as? Resource.Success)?.value
+            val api = apis.firstOrNull {
+                PluginManager.isProviderReady(it) &&
+                    PluginManager.guardProvider(it, "Provider name") { it.name == card.apiName } == true
+            } ?: return@withContext null
+            PluginManager.guardProvider(api, "Featured details") {
+                (APIRepository(api).load(card.url) as? Resource.Success)?.value
+            }
         }
     }
 
     private suspend fun refreshCatalog() = coroutineScope {
         val active = getApplication<Application>().filterProviderByPreferredMedia(hasHomePageIsRequired = false)
-            .distinctBy { it.name }.filter { api ->
-            api.supportedTypes.any { it in featureTypes }
-        }
-        val browseable = active.filter { it.hasMainPage && it.mainPage.isNotEmpty() }
-        val names = browseable.map { it.name }
+            .mapNotNull { api ->
+                PluginManager.guardProvider(api, "Homepage discovery") {
+                    if (api.supportedTypes.none { it in featureTypes }) null
+                    else Triple(api.name, api, api.hasMainPage && api.mainPage.isNotEmpty())
+                }
+            }.distinctBy { it.first }
+        val browseable = active.filter { it.third }
+        val names = browseable.map { it.first }
         val cached = withContext(Dispatchers.IO) {
-            browseable.associate { api -> api.name to readCache(api) }
+            browseable.associate { (name, api) -> name to readCache(api) }
         }
         _catalog.value = StreamXHomeState(
             providers = names,
-            searchableOnly = active.filterNot { it.name in names }.map { it.name },
+            searchableOnly = active.filterNot { it.third }.map { it.first },
             shelves = names.flatMap { cached[it].orEmpty() },
             loading = browseable.isNotEmpty(),
         )
 
         var errors = 0
         val shelves = cached.toMutableMap()
-        browseable.map { api ->
+        browseable.map { (name, api) ->
             async {
-                val fresh = slots.withPermit { withContext(Dispatchers.IO) { fetch(api) } }
+                val fresh = slots.withPermit {
+                    withContext(Dispatchers.IO) {
+                        PluginManager.guardProvider(api, "Homepage load") { fetch(api, name) }
+                    }
+                }
                 if (fresh == null) {
                     errors++
                 } else {
-                    shelves[api.name] = fresh
+                    shelves[name] = fresh
                 }
                 _catalog.update { it.copy(shelves = names.flatMap { name -> shelves[name].orEmpty() }) }
             }
@@ -166,18 +179,30 @@ internal class StreamXHomeViewModel(application: Application) : AndroidViewModel
         _catalog.update { it.copy(loading = false, failed = errors != 0) }
     }
 
-    private suspend fun fetch(api: MainAPI): List<HomeShelf>? {
+    private suspend fun fetch(api: MainAPI, providerName: String): List<HomeShelf>? {
         val repository = APIRepository(api)
         // Use the provider's request scheduling, which honors sequential homepage implementations.
-        val result = repository.getMainPage(1) as? Resource.Success ?: return null
+        val first = repository.getMainPage(1)
+        val response = if (first is Resource.Failure && first.isNetworkError) {
+            delay(750)
+            repository.getMainPage(1)
+        } else {
+            first
+        }
+        val result = response as? Resource.Success ?: return null
         val shelves = result.value.filterNotNull().flatMap { page ->
             page.items.mapNotNull { shelf ->
-                val cards = shelf.list.asSequence()
-                    .filter { it.type == null || it.type in featureTypes }
-                    .filter { it.name.isNotBlank() && it.url.isNotBlank() }
-                    .map { it.toCatalogCard(shelf.isHorizontalImages) }
-                    .distinctBy { it.identity }.take(36).toList()
-                cards.takeIf { it.isNotEmpty() }?.let { HomeShelf(api.name, shelf.name, it) }
+                PluginManager.guardProvider(api, "Homepage shelf") {
+                    val cards = shelf.list.asSequence().mapNotNull { response ->
+                        PluginManager.guardProvider(api, "Homepage item") {
+                            response.toCatalogCard(shelf.isHorizontalImages).takeIf {
+                                (it.type == null || it.type in featureTypes) &&
+                                    it.name.isNotBlank() && it.url.isNotBlank()
+                            }
+                        }
+                    }.distinctBy { it.identity }.take(36).toList()
+                    cards.takeIf { it.isNotEmpty() }?.let { HomeShelf(providerName, shelf.name, it) }
+                }
             }
         }.take(24)
         writeCache(api, shelves)
@@ -232,5 +257,9 @@ private fun SearchResponse.toCatalogCard(horizontal: Boolean) = CatalogCard(
     score = score,
     quality = quality,
     id = id,
-    posterHeaders = posterHeaders,
+    posterHeaders = posterHeaders?.mapNotNull { (name, value) ->
+        if (name.isBlank() || name.any { it <= ' ' || it >= '\u007f' } ||
+            value.any { it < ' ' && it != '\t' || it == '\u007f' }
+        ) null else name to value
+    }?.toMap(),
 )

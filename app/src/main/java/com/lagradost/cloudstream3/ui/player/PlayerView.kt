@@ -26,6 +26,7 @@ import android.widget.ImageView
 import android.widget.ProgressBar
 import android.widget.RelativeLayout
 import android.widget.TextView
+import com.lagradost.cloudstream4.AppSettings
 import android.widget.Toast
 import androidx.annotation.MainThread
 import androidx.annotation.OptIn
@@ -632,7 +633,38 @@ class PlayerView @JvmOverloads constructor(
         }
     }
 
+    private var diagnosticsView: TextView? = null
+
+    private fun refreshDiagnosticsPanel(attachedPlayer: Any?) {
+        diagnosticsView?.let { view -> (view.parent as? FrameLayout)?.removeView(view) }
+        diagnosticsView = null
+        if (attachedPlayer !is ExoPlayer || !AppSettings(context).player.streamingDiagnostics.get()) return
+        val session = (player as? CS3IPlayer)?.streamingSession ?: return
+        val host = exoPlayerView?.overlayFrameLayout ?: return
+        val panel = TextView(context).apply {
+            textSize = 11f
+            setTextColor(android.graphics.Color.WHITE)
+            setBackgroundColor(0xBB101418.toInt())
+            setPadding(8, 5, 8, 5)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        host.addView(panel, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            android.view.Gravity.TOP or android.view.Gravity.START,
+        ))
+        diagnosticsView = panel
+        panel.post(object : Runnable {
+            override fun run() {
+                if (diagnosticsView !== panel || !panel.isAttachedToWindow) return
+                panel.text = session.summary()
+                panel.postDelayed(this, 1_000)
+            }
+        })
+    }
+
     private fun playerUpdated(player: Any?) {
+        refreshDiagnosticsPanel(player)
         if (player is ExoPlayer) {
             mMediaSession?.release()
             mMediaSession = MediaSession.Builder(context, player)

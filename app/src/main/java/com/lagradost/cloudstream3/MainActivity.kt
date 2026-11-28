@@ -9,6 +9,7 @@ import android.content.SharedPreferences
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.util.AttributeSet
 import android.util.Log
@@ -31,11 +32,13 @@ import androidx.annotation.MainThread
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.cardview.widget.CardView
+import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updateLayoutParams
+import com.lagradost.cloudstream3.ui.glass.AdaptiveGlassNavigation
 import androidx.core.view.children
 import androidx.core.view.doOnPreDraw
 import androidx.core.view.get
@@ -68,9 +71,9 @@ import com.google.android.material.navigationrail.NavigationRailView
 import com.google.android.material.snackbar.Snackbar
 import com.google.common.collect.Comparators.min
 import com.jaredrummler.android.colorpicker.ColorPickerDialogListener
+import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.APIHolder.allProviders
 import com.lagradost.cloudstream3.APIHolder.apis
-import com.lagradost.cloudstream3.APIHolder.initAll
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKey
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.removeKey
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
@@ -123,6 +126,7 @@ import com.lagradost.cloudstream3.ui.result.START_ACTION_RESUME_LATEST
 import com.lagradost.cloudstream3.ui.result.SyncViewModel
 import com.lagradost.cloudstream3.ui.search.SearchFragment
 import com.lagradost.cloudstream3.ui.search.SearchResultBuilder
+import com.lagradost.cloudstream3.ui.startup.showStreamXIntroduction
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
@@ -197,7 +201,7 @@ import java.io.File
 import java.lang.ref.WeakReference
 import java.net.URI
 import java.net.URLDecoder
-import java.nio.charset.Charset
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.absoluteValue
 import kotlin.reflect.full.createInstance
@@ -210,6 +214,9 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         const val TAG = "MAINACT"
         const val ANIMATED_OUTLINE: Boolean = false
         var lastError: String? = null
+        @Volatile
+        internal var crashRecoveryEnabled = false
+            private set
 
         /** Update lastError variable based on error file, to check if app crashed.
          * Can be called multiple times without changing the lastError variable changing.
@@ -219,7 +226,8 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
 
             val errorFile = context.filesDir.resolve("last_error")
             if (errorFile.exists() && errorFile.isFile) {
-                lastError = errorFile.readText(Charset.defaultCharset())
+                lastError = runCatching { errorFile.readText() }.getOrNull()
+                crashRecoveryEnabled = lastError?.lineSequence()?.firstOrNull() == "Recovery: safe-mode"
                 errorFile.delete()
             } else {
                 lastError = null
@@ -497,6 +505,15 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         navHostFragment.navController.currentDestination?.let { updateNavBar(it) }
     }
 
+    private var navigationVisible = false
+    private var navigationImeVisible = false
+
+    private fun showsFloatingContent(destination: Int): Boolean = when (destination) {
+        R.id.navigation_home, R.id.navigation_discover, R.id.navigation_search,
+        R.id.navigation_library -> true
+        else -> false
+    }
+
     private fun updateNavBar(destination: NavDestination) {
         this.hideKeyboard()
 
@@ -568,11 +585,18 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
 
         binding?.apply {
             navRailView.isVisible = isNavVisible && isLandscape()
-            navView.isVisible = isNavVisible && !isLandscape()
+            navigationVisible = isNavVisible && !isLandscape()
+            val floating = navigationVisible && navView is AdaptiveGlassNavigation && showsFloatingContent(destination.id)
+            navView.isVisible = navigationVisible && !navigationImeVisible
+            (navView as? AdaptiveGlassNavigation)?.setScreen(
+                destination.id, floating, navHostFragment.takeIf { floating },
+            )
             navHostFragment.apply {
                 val marginPx = resources.getDimensionPixelSize(R.dimen.nav_rail_view_width)
                 layoutParams =
-                    (navHostFragment.layoutParams as ViewGroup.MarginLayoutParams).apply {
+                    (navHostFragment.layoutParams as ConstraintLayout.LayoutParams).apply {
+                        bottomToTop = if (floating) ConstraintLayout.LayoutParams.UNSET else R.id.cast_mini_controller_holder
+                        bottomToBottom = if (floating) ConstraintLayout.LayoutParams.PARENT_ID else ConstraintLayout.LayoutParams.UNSET
                         marginStart =
                             if (isNavVisible && isLandscape() && isLayout(TV or EMULATOR)) marginPx else 0
                     }
@@ -755,7 +779,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     private var lastNavTime = 0L
     private fun onNavDestinationSelected(item: MenuItem, navController: NavController): Boolean {
         if (supportFragmentManager.isStateSaved) return false
-        val usesDock = binding?.navView is com.lagradost.cloudstream3.ui.glass.DockNavigationView &&
+        val usesDock = binding?.navView is AdaptiveGlassNavigation &&
             !isLandscape()
         if (!usesDock) {
             val currentTime = android.os.SystemClock.uptimeMillis()
@@ -1252,6 +1276,9 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         updateLocale()
         super.onCreate(savedInstanceState)
         window.setBackgroundDrawableResource(android.R.color.black)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            splashScreen.setOnExitAnimationListener { it.remove() }
+        }
 
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         updateTv()
@@ -1320,16 +1347,37 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             return
         }
 
+        val manualSafeMode = PluginManager.checkSafeModeFile()
+        if (lastError == null && !manualSafeMode) {
+            binding?.root?.let { showStreamXIntroduction(it) }
+        }
+
+        val firstFrameDrawn = AtomicBoolean()
+        val startupExtensionsFinished = AtomicBoolean()
+        fun finishStartupIfReady() {
+            if (firstFrameDrawn.get() && startupExtensionsFinished.get()) {
+                CloudStreamApp.exceptionHandler?.startupFinished()
+            }
+        }
+
         binding?.root?.doOnPreDraw { root ->
             root.post {
-                CloudStreamApp.exceptionHandler?.startupFinished()
+                firstFrameDrawn.set(true)
+                finishStartupIfReady()
                 if (!isFinishing && !isDestroyed) initializeCast()
             }
         }
 
         binding?.apply {
             if (isLayout(PHONE)) {
-                ViewCompat.setOnApplyWindowInsetsListener(navView) { view, insets ->
+                ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+                    val view = navView
+                    val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
+                    if (navigationImeVisible != imeVisible) {
+                        navigationImeVisible = imeVisible
+                        if (imeVisible) (view as? AdaptiveGlassNavigation)?.expand()
+                        view.isVisible = navigationVisible && !imeVisible
+                    }
                     val system = insets.getInsets(
                         WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
                     )
@@ -1344,6 +1392,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                     }
                     insets
                 }
+                ViewCompat.requestApplyInsets(root)
             } else {
                 fixSystemBarsPadding(navView, heightResId = R.dimen.nav_view_height, padTop = false)
             }
@@ -1401,60 +1450,52 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
 
         ioSafe { SafeFile.check(this@MainActivity) }
 
-        if (PluginManager.checkSafeModeFile()) {
-            safe {
-                showToast(R.string.safe_mode_file, Toast.LENGTH_LONG)
-            }
-        } else if (lastError == null) {
+        if (manualSafeMode || crashRecoveryEnabled) {
+            if (manualSafeMode) showToast(R.string.safe_mode_file, Toast.LENGTH_LONG)
+            startupExtensionsFinished.set(true)
+            finishStartupIfReady()
+        } else {
             ioSafe {
                 if (appUpdated) safe { PluginManager.deleteAllOatFiles(this@MainActivity) }
-                DataStoreHelper.currentHomePage?.let { homeApi ->
-                    mainPluginsLoadedEvent.invoke(loadSinglePlugin(this@MainActivity, homeApi))
-                } ?: run {
-                    mainPluginsLoadedEvent.invoke(false)
-                }
-
-                ioSafe {
+                val loadedHome = DataStoreHelper.currentHomePage?.let { homeApi ->
+                    loadSinglePlugin(this@MainActivity, homeApi)
+                } ?: false
+                mainPluginsLoadedEvent.invoke(loadedHome)
+                val online = ioSafe {
                     ___DO_NOT_CALL_FROM_A_PLUGIN_loadAllOnlinePlugins(this@MainActivity)
-
-                    //Automatically download not existing plugins, using mode specified.
-                    /*val autoDownloadPlugin = AutoDownloadMode.getEnum(
-                        settingsManager.getInt(
-                            getString(R.string.auto_download_plugins_key),
-                            0
-                        )
-                    ) ?: AutoDownloadMode.Disable
-                    if (autoDownloadPlugin != AutoDownloadMode.Disable) {
-                        PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_downloadNotExistingPluginsAndLoad(
-                            this@MainActivity,
-                            autoDownloadPlugin
-                        )
-                    }*/
                 }
-
-                ioSafe {
+                val local = ioSafe {
                     PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_loadAllLocalPlugins(
                         this@MainActivity,
-                        false
+                        false,
                     )
                 }
-
-// Add your channel creation here
-
+                online.join()
+                local.join()
+                startupExtensionsFinished.set(true)
+                finishStartupIfReady()
             }
-        } else {
-            val builder: AlertDialog.Builder = AlertDialog.Builder(this)
-            builder.setTitle(R.string.safe_mode_title)
-            builder.setMessage(R.string.safe_mode_description)
+        }
+        lastError?.let { report ->
+            val builder = AlertDialog.Builder(this)
+            builder.setTitle(if (crashRecoveryEnabled) R.string.safe_mode_title else R.string.streamx_crash_recovery_title)
+            builder.setMessage(if (crashRecoveryEnabled) R.string.safe_mode_description else R.string.streamx_crash_recovery_description)
             builder.apply {
                 setPositiveButton(R.string.safe_mode_crash_info) { _, _ ->
                     val tbBuilder: AlertDialog.Builder = AlertDialog.Builder(context)
                     tbBuilder.setTitle(R.string.safe_mode_title)
-                    tbBuilder.setMessage(lastError)
+                    tbBuilder.setMessage(report)
                     tbBuilder.show()
                 }
 
-                setNegativeButton("Ok") { _, _ -> }
+                if (crashRecoveryEnabled && !manualSafeMode) {
+                    setNeutralButton(R.string.streamx_resume_extensions) { _, _ ->
+                        crashRecoveryEnabled = false
+                        lastError = null
+                        recreate()
+                    }
+                }
+                setNegativeButton(android.R.string.ok, null)
             }
             builder.show().setDefaultFocus()
         }
@@ -1704,9 +1745,10 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         SearchResultBuilder.updateCache(this)
 
         ioSafe {
-            initAll()
-            // No duplicates (which can happen by registerMainAPI)
-            apis = allProviders.distinctBy { it }
+            // Extension providers are initialized by PluginManager before its provider refresh.
+            allProviders.withLock { allProviders.filter { it.sourcePlugin == null } }
+                .forEach { it.init() }
+            APIHolder.apiMap = null
             PluginManager.notifyProvidersChanged()
         }
 
@@ -1746,7 +1788,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         val rippleColor = ColorStateList.valueOf(getResourceColor(R.attr.colorPrimary, 0.1f))
 
         binding?.navView?.apply {
-            if (this !is com.lagradost.cloudstream3.ui.glass.DockNavigationView) {
+            if (this !is AdaptiveGlassNavigation) {
                 itemRippleColor = rippleColor
                 itemActiveIndicatorColor = rippleColor
             }

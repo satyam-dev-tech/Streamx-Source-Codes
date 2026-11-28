@@ -16,6 +16,8 @@ import com.lagradost.cloudstream3.ui.BaseAdapter
 import com.lagradost.cloudstream3.ui.BaseDiffCallback
 import com.lagradost.cloudstream3.ui.ViewHolderState
 import com.lagradost.cloudstream3.ui.home.getSafeParcelable
+import com.lagradost.cloudstream3.ui.glass.observeAdaptiveNavigation
+import com.lagradost.cloudstream3.ui.glass.reserveAdaptiveDockSpace
 import com.lagradost.cloudstream3.ui.search.SearchClickCallback
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
@@ -82,6 +84,9 @@ class ViewpagerAdapter(
                 // Which is only determined after the recyclerview is attached.
                 // If this fails then item height becomes 0 when there is only one item
                 doOnAttach {
+                    if (adapter != null) return@doOnAttach
+                    observeAdaptiveNavigation(R.id.navigation_library)
+                    reserveAdaptiveDockSpace()
                     adapter = PageAdapter(
                         this,
                         clickCallback

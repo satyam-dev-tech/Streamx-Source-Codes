@@ -110,6 +110,8 @@ data class PluginDownloadSource(
     val pluginUrl: String,
     val repositoryUrl: String,
     val digest: DigestPair?,
+    val version: Int? = null,
+    val apiVersion: Int? = null,
 )
 
 @Immutable
@@ -941,6 +943,7 @@ class ExtensionsViewModel2(
                 }
             )
         }.onFailure { t ->
+            if (t is kotlinx.coroutines.CancellationException) throw t
             updateState {
                 copy(plugins = plugins.updating(plugin.uuid) {
                     copy(status = PluginStatus.Failed(t))

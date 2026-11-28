@@ -154,6 +154,7 @@
         -->
         <activity
             android:name=".MainActivity"
+            android:theme="@style/StreamX.Starting"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"
             android:exported="false"
             android:launchMode="singleTask"
@@ -162,6 +163,7 @@
 
         <activity
             android:name=".ui.account.AccountSelectActivity2"
+            android:theme="@style/StreamX.Starting"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden"
             android:exported="true">
             <intent-filter android:exported="true">

@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.text.Spanned
 import android.util.Log
+import androidx.media3.common.PlaybackException
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -179,6 +180,8 @@ class GeneratorPlayer : FullScreenPlayer() {
     private lateinit var viewModel: PlayerGeneratorViewModel //by activityViewModels()
     private lateinit var sync: SyncViewModel
 
+    private val refreshedStreamIds = mutableSetOf<Int>()
+    private var refreshedStreamPosition: Long? = null
     private var currentSelectedLink: Pair<ExtractorLink?, ExtractorUri?>? = null
     private var currentSelectedSubtitles: SubtitleData? = null
     private val currentMeta: Any? get() = viewModel.state.generatorState?.meta
@@ -533,7 +536,8 @@ class GeneratorPlayer : FullScreenPlayer() {
                 url,
                 uri,
                 startPosition = if (sameEpisode) null else {
-                    if (isNextEpisode) 0L else getPos()
+                    refreshedStreamPosition?.also { refreshedStreamPosition = null }
+                        ?: if (isNextEpisode) 0L else getPos()
                 },
                 subtitles,
                 (if (sameEpisode) currentSelectedSubtitles else null) ?: getAutoSelectSubtitle(
@@ -1447,6 +1451,8 @@ class GeneratorPlayer : FullScreenPlayer() {
                 val videosArrayAdapter =
                     ArrayAdapter<String>(ctx, R.layout.sort_bottom_single_choice)
 
+                val internalPlayer = player as? CS3IPlayer
+                if (internalPlayer != null) videosArrayAdapter.add(ctx.getString(R.string.streamx_streaming_auto))
                 videosArrayAdapter.addAll(currentVideoTracks.mapIndexed { index, format ->
                     format.label
                         ?: (if (format.height == NO_VALUE || format.width == NO_VALUE) index else "${format.width}x${format.height}").toString()
@@ -1462,6 +1468,9 @@ class GeneratorPlayer : FullScreenPlayer() {
                     tracks.currentVideoTrack?.id == it.id
                 }
 
+                if (internalPlayer != null) {
+                    videoIndex = if (internalPlayer.isAutomaticVideoQuality()) 0 else (videoIndex + 1).coerceAtLeast(0)
+                }
                 videosList.setSelection(videoIndex)
                 videosList.setItemChecked(videoIndex, true)
 
@@ -1547,7 +1556,8 @@ class GeneratorPlayer : FullScreenPlayer() {
                         currentTrack?.formatIndex,
                     )
 
-                    val currentVideo = currentVideoTracks.getOrNull(videoIndex)
+                    if (internalPlayer != null && videoIndex == 0) internalPlayer.resetVideoQuality()
+                    val currentVideo = currentVideoTracks.getOrNull(if (internalPlayer == null) videoIndex else videoIndex - 1)
                     val width = currentVideo?.width ?: NO_VALUE
                     val height = currentVideo?.height ?: NO_VALUE
                     if (width != NO_VALUE && height != NO_VALUE) {
@@ -1567,19 +1577,20 @@ class GeneratorPlayer : FullScreenPlayer() {
             viewModel.modifyState { this.addError(link) }
         }
 
-        val currentUrl =
-            currentSelectedLink?.let { it.first?.url ?: it.second?.uri?.toString() } ?: "unknown"
-        val headers = currentSelectedLink?.first?.headers?.toString() ?: "none"
-        val referer = currentSelectedLink?.first?.referer ?: "none"
-        Log.e(
-            TAG,
-            "playerError: $currentSelectedLink, " +
-                    "type=${exception::class.qualifiedName}, " +
-                    "message=${exception.message}, url=$currentUrl, headers=$headers, " +
-                    "referer=$referer, position=${player.getPosition() ?: "unknown"}, " +
-                    "duration=${player.getDuration() ?: "unknown"}, " +
-                    "isPlaying=${player.getIsPlaying()}", exception
-        )
+        val status = httpStatus(exception)
+        val code = (exception as? PlaybackException)?.errorCodeName ?: exception.javaClass.simpleName
+        Log.e(TAG, "Playback failed: $code, HTTP ${status ?: "unavailable"}")
+        val id = viewModel.state.generatorState?.id
+        if (status in setOf(401, 403, 410) && currentSelectedLink?.first != null &&
+            id != null && refreshedStreamIds.add(id)
+        ) {
+            val position = player.getPosition()?.coerceAtLeast(0L)
+            releasePlayer()
+            refreshedStreamPosition = position
+            viewModel.forceClearCache = true
+            viewModel.loadLinks()
+            return
+        }
 
         if (!hasNextMirror()) {
             viewModel.forceClearCache = true

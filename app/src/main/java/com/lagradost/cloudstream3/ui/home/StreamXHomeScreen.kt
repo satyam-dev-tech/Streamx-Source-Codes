@@ -5,7 +5,6 @@ import android.widget.ImageView
 import androidx.compose.ui.viewinterop.AndroidView
 import com.lagradost.cloudstream3.utils.ImageLoader.loadImage
 import com.lagradost.cloudstream3.utils.DataStoreHelper
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandHorizontally
@@ -29,6 +28,15 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -36,16 +44,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
+import com.lagradost.cloudstream3.ui.glass.AdaptiveGlassNavigation
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import coil3.SingletonImageLoader
@@ -59,11 +65,20 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.res.colorResource
+import com.lagradost.cloudstream3.ui.glass.GlassToolbar
+import com.lagradost.cloudstream3.ui.glass.GlassToolbarAction
+import com.lagradost.cloudstream3.ui.glass.LocalGlassTint
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -83,12 +98,11 @@ import com.lagradost.cloudstream3.ui.glass.GlassAction
 import com.lagradost.cloudstream3.ui.glass.GlassMotion
 import com.lagradost.cloudstream3.ui.glass.glassPill
 import com.lagradost.cloudstream3.ui.glass.streamXDockClearance
+import com.lagradost.cloudstream3.ui.glass.adaptiveNavigationScroll
 import com.lagradost.cloudstream3.ui.result.ResultViewModel2
 import com.lagradost.cloudstream3.ui.result.getId
 import com.lagradost.cloudstream3.utils.DataStoreHelper.getResultWatchState
 import kotlinx.coroutines.launch
-
-private val ScreenBlack = Color(0xFF090B0E)
 
 @Composable
 internal fun StreamXHome(
@@ -130,50 +144,34 @@ internal fun StreamXHome(
     var bookmarkError by remember { mutableStateOf(false) }
     var ambientColors by remember { mutableStateOf(StreamXAmbience.baseline) }
     var ambientArtwork by remember { mutableStateOf<ImageRequest?>(null) }
-    val topColor by animateColorAsState(
-        lerp(ScreenBlack, ambientColors.dominant, 0.34f),
-        if (reducedMotion) snap() else tween(440), label = "poster ambient light",
+    val background = colorResource(R.color.streamx_background)
+    val topColor = animateColorAsState(
+        ambientColors.dominant, if (reducedMotion) snap() else tween(510), label = "poster ambient light",
     )
-    val lowerColor by animateColorAsState(
-        lerp(ScreenBlack, ambientColors.secondary, 0.27f),
-        if (reducedMotion) snap() else tween(500), label = "poster ambient shadows",
+    val lowerColor = animateColorAsState(
+        ambientColors.secondary, if (reducedMotion) snap() else tween(530), label = "poster ambient shadows",
     )
-
-    Box(Modifier.fillMaxSize().drawWithCache {
-        val light = Brush.verticalGradient(
-            0f to topColor, 0.57f to lowerColor, 1f to ScreenBlack,
-        )
-        onDrawBehind { drawRect(light) }
-    }) {
-        Crossfade(
-            ambientArtwork,
-            Modifier.fillMaxWidth().height(610.dp),
-            animationSpec = if (reducedMotion) snap() else tween(480),
-            label = "ambient artwork",
-        ) { request ->
-            if (request != null) {
-                AsyncImage(
-                    request, null,
-                    modifier = Modifier.fillMaxSize()
-                        .graphicsLayer {
-                            val offset = listState.firstVisibleItemScrollOffset
-                            val heroVisible = listState.firstVisibleItemIndex == 0
-                            alpha = if (heroVisible) 0.41f * (1f - offset / (540f * density)).coerceIn(0f, 1f)
-                                else 0f
-                            translationY = if (!reducedMotion && heroVisible) -offset * 0.18f else 0f
-                        }.blur(28.dp),
-                    contentScale = ContentScale.Crop,
-                )
-            }
+    val glassTint = remember { derivedStateOf { lerp(Color(0xFF202B39), topColor.value, .55f) } }
+    val scene = if (Build.VERSION.SDK_INT >= 31) rememberGraphicsLayer() else null
+    val sceneOrigin = remember { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(featured.isEmpty()) {
+        if (featured.isEmpty()) {
+            ambientArtwork = null
+            ambientColors = StreamXAmbience.baseline
+            (view.rootView.findViewById<View>(R.id.nav_view) as? AdaptiveGlassNavigation)
+                ?.setAmbientTint(R.id.navigation_home, Color(0xFF202B39).toArgb())
         }
-        Box(Modifier.fillMaxWidth().height(615.dp).drawWithCache {
-            val scrim = Brush.verticalGradient(0f to Color(0x69090B0E), 0.38f to Color(0x4A090B0E),
-                0.76f to lowerColor.copy(alpha = 0.86f), 1f to lowerColor.copy(alpha = 0f))
-            onDrawBehind { drawRect(scrim) }
-        })
+    }
+
+    CompositionLocalProvider(LocalGlassTint provides lerp(Color(0xFF202B39), ambientColors.dominant, .55f)) {
+    Box(Modifier.fillMaxSize().background(background)) {
+        HomeAmbientLighting(topColor, lowerColor, background, ambientArtwork, listState, reducedMotion, scene) {
+            sceneOrigin.value = it
+        }
         val safeBottom = streamXDockClearance()
         LazyColumn(
-            state = listState, modifier = Modifier.fillMaxSize(),
+            state = listState,
+            modifier = Modifier.fillMaxSize().then(adaptiveNavigationScroll(R.id.navigation_home) { listState.canScrollBackward }),
             contentPadding = PaddingValues(bottom = safeBottom + 16.dp),
         ) {
             item("featured") {
@@ -187,7 +185,9 @@ internal fun StreamXHome(
                             onShow = openPoster,
                             onAmbient = { colors, artwork ->
                                 ambientColors = colors
-                                if (artwork != null) ambientArtwork = artwork
+                                (view.rootView.findViewById<View>(R.id.nav_view) as? AdaptiveGlassNavigation)
+                                    ?.setAmbientTint(R.id.navigation_home, colors.dominant.toArgb())
+                                ambientArtwork = artwork
                             },
                             onPlay = { open(it, true) },
                             onBookmark = { card, detail, done ->
@@ -195,14 +195,14 @@ internal fun StreamXHome(
                                     val response = detail ?: viewModel.details(card)
                                     if (response == null) {
                                         bookmarkError = true
-                                        done(false)
+                                        done(null)
                                     } else {
                                         val saved = getResultWatchState(response.getId()) != WatchType.NONE
                                         resultModel.updateWatchStatus(
                                             if (saved) WatchType.NONE else WatchType.PLANTOWATCH,
                                             context,
                                             response,
-                                        ) { changed -> done(changed) }
+                                        ) { changed -> done(if (changed) !saved else null) }
                                     }
                                 }
                             },
@@ -210,7 +210,9 @@ internal fun StreamXHome(
                     } else {
                         Spacer(Modifier.height(88.dp).statusBarsPadding())
                     }
-                    Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 18.dp, vertical = 10.dp)) {
+                    Column(Modifier.fillMaxWidth().windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                    ).padding(horizontal = 18.dp, vertical = 10.dp)) {
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -222,35 +224,42 @@ internal fun StreamXHome(
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
                             )
-                            GlassIcon(stringResource(R.string.title_search), R.drawable.search_icon) {
-                                searchExpanded = !searchExpanded
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            if (avatar == null) {
-                                GlassIcon(stringResource(R.string.streamx_profile), R.drawable.ic_outline_account_circle_24, profile)
-                            } else {
-                                val profileLabel = stringResource(R.string.streamx_profile)
-                                AndroidView(
-                                    factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.CENTER_CROP } },
-                                    modifier = Modifier.size(48.dp).glassPill().padding(4.dp).clip(CircleShape),
-                                    update = { icon ->
-                                        if (icon.tag != avatar) {
-                                            icon.tag = avatar
-                                            icon.loadImage(avatar)
-                                        }
-                                        icon.contentDescription = profileLabel
-                                        icon.setOnClickListener { profile() }
-                                    },
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
                             Box {
-                                GlassAction(stringResource(R.string.streamx_home_options), reducedMotion) { showOptions = true }
+                                GlassToolbar(scene, sceneOrigin, glassTint) {
+                                    GlassToolbarAction(stringResource(R.string.title_search), reducedMotion, {
+                                        searchExpanded = !searchExpanded
+                                    }) {
+                                        Icon(painterResource(R.drawable.search_icon), null, Modifier.size(22.dp), tint = Color.White)
+                                    }
+                                    GlassToolbarAction(stringResource(R.string.streamx_profile), reducedMotion, profile) {
+                                        if (avatar == null) {
+                                            Icon(painterResource(R.drawable.ic_outline_account_circle_24), null,
+                                                Modifier.size(23.dp), tint = Color.White)
+                                        } else {
+                                            AndroidView(
+                                                factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.CENTER_CROP } },
+                                                modifier = Modifier.size(24.dp).clip(CircleShape),
+                                                update = { icon ->
+                                                    if (icon.tag != avatar) {
+                                                        icon.tag = avatar
+                                                        icon.loadImage(avatar)
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                    GlassToolbarAction(stringResource(R.string.streamx_home_options), reducedMotion, {
+                                        showOptions = true
+                                    }) {
+                                        Icon(painterResource(R.drawable.ic_baseline_more_vert_24), null,
+                                            Modifier.size(23.dp).rotate(90f), tint = Color.White)
+                                    }
+                                }
                                 DropdownMenu(
                                     expanded = showOptions,
                                     onDismissRequest = { showOptions = false },
                                     shape = RoundedCornerShape(20.dp),
-                                    containerColor = Color(0xFF252A30),
+                                    containerColor = lerp(background, glassTint.value, .84f),
                                 modifier = Modifier.widthIn(min = 190.dp),
                                 ) {
                                     DropdownMenuItem(text = { Text(stringResource(R.string.streamx_manage_extensions), color = Color.White) }, onClick = {
@@ -371,6 +380,7 @@ internal fun StreamXHome(
         if (bookmarkError) {
             AlertDialog(
                 onDismissRequest = { bookmarkError = false },
+                containerColor = lerp(background, glassTint.value, .82f),
                 title = { Text(stringResource(R.string.streamx_bookmark_unavailable)) },
                 confirmButton = {
                     TextButton(onClick = { bookmarkError = false }) { Text(stringResource(android.R.string.ok)) }
@@ -378,12 +388,13 @@ internal fun StreamXHome(
             )
         }
     }
+    }
 }
 
 @Composable
 private fun GlassIcon(label: String, drawable: Int, action: () -> Unit) {
     Box(
-        Modifier.size(48.dp).glassPill().clickable(onClick = action),
+        Modifier.size(48.dp).clickable(onClick = action),
         contentAlignment = Alignment.Center,
     ) {
         Icon(painterResource(drawable), label, tint = Color.White, modifier = Modifier.size(21.dp))
@@ -399,7 +410,7 @@ private fun FeaturedSearchField(query: String, update: (String) -> Unit, submit:
         keyboard?.show()
     }
     Row(
-        Modifier.fillMaxWidth().padding(top = 8.dp).glassPill(),
+        Modifier.fillMaxWidth().padding(top = 8.dp).glassPill(tint = LocalGlassTint.current),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val style = MaterialTheme.typography.bodyLarge.copy(color = Color.White)
@@ -422,6 +433,95 @@ private fun FeaturedSearchField(query: String, update: (String) -> Unit, submit:
     }
 }
 
+internal fun featuredIndex(page: Int, count: Int): Int = (page % count + count) % count
+
+internal fun featuredSwipeStep(offset: Float, velocity: Float): Int = when {
+    velocity > 1.65f && offset > -.25f -> 1
+    velocity < -1.65f && offset < .25f -> -1
+    offset > .30f -> 1
+    offset < -.30f -> -1
+    else -> 0
+}
+
+private class FeaturedDeckMotion(private val scope: CoroutineScope) {
+    var page by mutableIntStateOf(0)
+        private set
+    var target by mutableIntStateOf(0)
+        private set
+    var offset by mutableFloatStateOf(0f)
+        private set
+    var dragging by mutableStateOf(false)
+        private set
+    var moving by mutableStateOf(false)
+        private set
+    private var animation: Job? = null
+    private var generation = 0
+
+    fun beginDrag() {
+        generation++
+        animation?.cancel()
+        moving = false
+        dragging = true
+        target = page + offset.roundToInt()
+    }
+
+    fun dragBy(amount: Float) {
+        offset = (offset + amount).coerceIn(-1.05f, 1.05f)
+        // A small dead band keeps both ambient layers from flipping during a tentative swipe.
+        if (offset > .32f) target = page + 1
+        else if (offset < -.32f) target = page - 1
+        else if (abs(offset) < .18f) target = page
+    }
+
+    fun finishDrag(velocity: Float, reduced: Boolean) {
+        dragging = false
+        stepTo(featuredSwipeStep(offset, velocity), reduced, velocity)
+    }
+
+    fun pause() {
+        generation++
+        animation?.cancel()
+        if (moving || dragging) page += offset.roundToInt()
+        offset = 0f
+        target = page
+        moving = false
+        dragging = false
+    }
+
+    fun stepTo(step: Int, reduced: Boolean, velocity: Float = 0f) {
+        if (dragging) return
+        val destination = step.coerceIn(-1, 1)
+        val token = ++generation
+        animation?.cancel()
+        target = page + destination
+        if (reduced) {
+            page = target
+            offset = 0f
+            moving = false
+            return
+        }
+        moving = true
+        animation = scope.launch {
+            try {
+                Animatable(offset).animateTo(
+                    destination.toFloat(),
+                    spring(dampingRatio = .87f, stiffness = 220f, visibilityThreshold = .002f),
+                    initialVelocity = velocity.coerceIn(-4f, 4f),
+                ) {
+                    offset = value
+                }
+                page = target
+                offset = 0f
+            } finally {
+                if (generation == token) {
+                    moving = false
+                    target = page
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun HeroCarousel(
     cards: List<CatalogCard>,
@@ -431,7 +531,7 @@ private fun HeroCarousel(
     onShow: (CatalogCard, View) -> Unit,
     onPlay: (CatalogCard) -> Unit,
     onAmbient: (AmbientColors, ImageRequest?) -> Unit,
-    onBookmark: (CatalogCard, LoadResponse?, (Boolean) -> Unit) -> Unit,
+    onBookmark: (CatalogCard, LoadResponse?, (Boolean?) -> Unit) -> Unit,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val compositionView = LocalView.current
@@ -444,18 +544,29 @@ private fun HeroCarousel(
     }
     val context = LocalContext.current
     val count = cards.size
-    // A finite pager with a wide virtual range avoids a wrap-around jump from the last movie to the first.
-    val virtualPages = 20_001
-    val start = if (count == 1) 0 else (virtualPages / 2).let { it - (it % count) }
-    val pager = rememberPagerState(initialPage = start) { if (count == 1) 1 else virtualPages }
-    val currentIndex = pager.settledPage % count
-    val focus = cards[currentIndex]
-    val dragging by pager.interactionSource.collectIsDraggedAsState()
-    LaunchedEffect(pager, compositionView, lifecycle) {
+    val scope = rememberCoroutineScope()
+    val motion = remember(cards, scope) { FeaturedDeckMotion(scope) }
+    DisposableEffect(lifecycle, motion) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) motion.pause()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            motion.pause()
+        }
+    }
+    LaunchedEffect(visible, motion) {
+        if (!visible) motion.pause()
+    }
+    val focusedPage by remember(motion) { derivedStateOf { motion.page + motion.offset.roundToInt() } }
+    val focus = cards[featuredIndex(focusedPage, count)]
+    val backdropCard = cards[featuredIndex(motion.target, count)]
+    LaunchedEffect(motion, compositionView, lifecycle) {
         if (Build.VERSION.SDK_INT >= 35) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 try {
-                    snapshotFlow { pager.isScrollInProgress }.collectLatest { scrolling ->
+                    snapshotFlow { motion.moving || motion.dragging }.collectLatest { scrolling ->
                         compositionView.setRequestedFrameRate(
                             if (scrolling) View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
                             else View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE,
@@ -468,55 +579,70 @@ private fun HeroCarousel(
         }
     }
     var detail by remember(focus.apiName, focus.url) { mutableStateOf<LoadResponse?>(null) }
-    var saved by remember(focus.apiName, focus.url, detail) {
-        mutableStateOf(detail?.let { getResultWatchState(it.getId()) != WatchType.NONE } ?: false)
-    }
-    var saving by remember(focus.apiName, focus.url) { mutableStateOf(false) }
+    val watchlistStates = remember(cards) { mutableStateMapOf<Pair<String, String>, Boolean>() }
+    var saving by remember { mutableStateOf(false) }
     val currentOnAmbient by rememberUpdatedState(onAmbient)
-    LaunchedEffect(focus.apiName, focus.url) { detail = viewModel.details(focus) }
-    var focusColors by remember(focus) { mutableStateOf<AmbientColors?>(null) }
-    LaunchedEffect(focus) {
-        val colors = StreamXAmbience.colors(context, focus)
-        focusColors = colors
-        currentOnAmbient(colors, null)
-    }
-    LaunchedEffect(focus, focusColors, detail?.backgroundPosterUrl, detail?.posterHeaders) {
-        val colors = focusColors ?: return@LaunchedEffect
-        val imageUrl = detail?.backgroundPosterUrl ?: focus.posterUrl ?: return@LaunchedEffect
-        val request = StreamXAmbience.request(context, imageUrl, detail?.posterHeaders ?: focus.posterHeaders)
-            .size(384).build()
-        if (SingletonImageLoader.get(context).execute(request) is SuccessResult) {
-            currentOnAmbient(colors, request)
+    val currentOnPlay by rememberUpdatedState(onPlay)
+    val currentOnBookmark by rememberUpdatedState(onBookmark)
+    val currentFocus by rememberUpdatedState(focus)
+    val currentDetail by rememberUpdatedState(detail)
+    val playFeatured = remember { { currentOnPlay(currentFocus) } }
+    val bookmarkFeatured = remember(watchlistStates) {
+        {
+            if (!saving) {
+                val card = currentFocus
+                saving = true
+                currentOnBookmark(card, currentDetail) { membership ->
+                    if (membership != null) watchlistStates[card.apiName to card.url] = membership
+                    saving = false
+                }
+            }
         }
     }
-    LaunchedEffect(focus, count) {
+    LaunchedEffect(focus.apiName, focus.url) {
+        val loaded = viewModel.details(focus)
+        detail = loaded
+        if (loaded != null) {
+            watchlistStates[focus.apiName to focus.url] =
+                getResultWatchState(loaded.getId()) != WatchType.NONE
+        }
+    }
+    LaunchedEffect(backdropCard) {
+        val imageUrl = backdropCard.posterUrl ?: return@LaunchedEffect
+        val request = StreamXAmbience.request(context, imageUrl, backdropCard.posterHeaders).size(384).build()
+        coroutineScope {
+            val palette = async { StreamXAmbience.colors(context, backdropCard) }
+            val image = async { request.takeIf { SingletonImageLoader.get(context).execute(it) is SuccessResult } }
+            currentOnAmbient(palette.await(), image.await())
+        }
+    }
+    LaunchedEffect(motion.page, cards, visible) {
+        if (!visible) return@LaunchedEffect
+        val settledIndex = featuredIndex(motion.page, count)
         val offsets = when (count) {
             1 -> emptyList()
             2 -> listOf(1)
             else -> listOf(1, -1)
         }
-        for (offset in offsets) {
-            val candidate = cards[(currentIndex + offset + count) % count]
-            if (candidate == focus) continue
-            SingletonImageLoader.get(context).execute(
-                StreamXAmbience.request(context, candidate.posterUrl, candidate.posterHeaders).size(384).build()
-            )
-            StreamXAmbience.colors(context, candidate)
-        }
-    }
-    LaunchedEffect(lifecycle, pager, count, reduced, visible, dragging, saving) {
-        if (count < 2 || reduced || !visible || dragging || saving) return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                val page = pager.settledPage
-                delay(5_000)
-                if (!pager.isScrollInProgress && page == pager.settledPage && page < pager.pageCount - 1) {
-                    pager.animateScrollToPage(
-                        page + 1,
-                        animationSpec = spring(dampingRatio = 0.87f, stiffness = 270f),
-                    )
+        coroutineScope {
+            for (offset in offsets) launch {
+                val candidate = cards[(settledIndex + offset + count) % count]
+                coroutineScope {
+                    launch { StreamXAmbience.colors(context, candidate) }
+                    launch {
+                        SingletonImageLoader.get(context).execute(
+                            StreamXAmbience.request(context, candidate.posterUrl, candidate.posterHeaders).size(384).build(),
+                        )
+                    }
                 }
             }
+        }
+    }
+    LaunchedEffect(lifecycle, motion, count, reduced, visible, motion.dragging, motion.moving, saving) {
+        if (count < 2 || reduced || !visible || motion.dragging || motion.moving || saving) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            delay(5_000)
+            motion.stepTo(1, reduced)
         }
     }
 
@@ -524,49 +650,72 @@ private fun HeroCarousel(
         Modifier.fillMaxWidth().statusBarsPadding().padding(top = 74.dp, bottom = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val posterWidth = (maxWidth * 0.57f).coerceIn(135.dp, 245.dp)
-            val side = (maxWidth - posterWidth) / 2
-            val cardShape = RoundedCornerShape(19.dp)
-            HorizontalPager(
-                state = pager,
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = side),
-                pageSpacing = (-17).dp,
-                beyondViewportPageCount = 1,
-                key = { index -> index },
-            ) { index ->
-                val card = cards[index % count]
-                val depth = { ((pager.currentPage - index) + pager.currentPageOffsetFraction).coerceIn(-1f, 1f) }
-                Box(
-                    Modifier.width(posterWidth).aspectRatio(0.69f)
-                        .zIndex(if (index == pager.currentPage) 1f else 0f)
-                        .graphicsLayer {
-                            val shift = depth()
-                            val distance = abs(shift)
-                            scaleX = 1f - distance * 0.20f
-                            scaleY = 1f - distance * 0.20f
-                            rotationY = if (reduced) 0f else shift * 14f
-                            translationX = shift * size.width * 0.21f
-                            cameraDistance = 18f * density
-                            alpha = 1f - distance * 0.42f
-                        }.padding(vertical = 8.dp)
-                        .shadow(14.dp, cardShape)
-                        .clip(cardShape),
-                ) {
-                    AndroidView(
-                        factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.CENTER_CROP } },
-                        modifier = Modifier.fillMaxSize().background(Color(0xFF1D232B)),
-                        update = { poster ->
-                            if (poster.tag != card) {
-                                poster.tag = card
-                                poster.loadImage(card.posterUrl, card.posterHeaders)
-                            }
-                            poster.transitionName = "streamx-poster-$index"
-                            poster.contentDescription = card.name
-                            poster.setOnClickListener { onShow(card, poster) }
-                        },
-                    )
+        val direction = if (LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Ltr) 1f else -1f
+        BoxWithConstraints(Modifier.fillMaxWidth().clipToBounds()) {
+            val posterWidth = (maxWidth * .48f).coerceAtMost(255.dp)
+            val stride = posterWidth * .51f
+            val stridePx = with(LocalDensity.current) { stride.toPx() }.coerceAtLeast(1f)
+            val dragState = rememberDraggableState { pixels -> motion.dragBy(-pixels * direction / stridePx) }
+            val gesture = if (count > 1) Modifier.draggable(
+                state = dragState,
+                orientation = Orientation.Horizontal,
+                onDragStarted = { motion.beginDrag() },
+                onDragStopped = { velocity -> motion.finishDrag(-velocity * direction / stridePx, reduced) },
+            ) else Modifier
+            Box(
+                Modifier.fillMaxWidth().height(posterWidth / .69f + 22.dp).then(gesture),
+                contentAlignment = Alignment.Center,
+            ) {
+                val neighbors = if (count > 1) -2..2 else 0..0
+                for (slot in neighbors) {
+                    val absolutePage = motion.page + slot
+                    val card = cards[featuredIndex(absolutePage, count)]
+                    key(absolutePage) {
+                        val rank = abs(focusedPage - absolutePage)
+                        val active = rank == 0
+                        val cardShape = RoundedCornerShape(19.dp)
+                        Box(
+                            Modifier.width(posterWidth).aspectRatio(.69f)
+                                .zIndex(6f - rank)
+                                .graphicsLayer {
+                                    val relative = absolutePage - motion.page - motion.offset
+                                    val depth = abs(relative)
+                                    val near = depth.coerceAtMost(1f)
+                                    val far = (depth - 1f).coerceIn(0f, 1f)
+                                    val scale = 1f - near * .14f - far * .15f
+                                    translationX = relative * stridePx * direction
+                                    translationY = (near * 6f + far * 5f) * density
+                                    scaleX = scale
+                                    scaleY = scale
+                                    rotationY = if (reduced) 0f else -relative.coerceIn(-1f, 1f) * direction * 10f
+                                    rotationZ = if (reduced) 0f else relative.coerceIn(-1f, 1f) * direction * 4f
+                                    cameraDistance = 16f * density
+                                    alpha = (1f - near * .12f - far * .16f) * ((1.76f - depth) / .61f).coerceIn(0f, 1f)
+                                }.shadow(if (active) 12.dp else 6.dp, cardShape)
+                                .clip(cardShape),
+                        ) {
+                            AndroidView(
+                                factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.CENTER_CROP } },
+                                modifier = Modifier.fillMaxSize().background(Color(0xFF1D232B)),
+                                update = { poster ->
+                                    if (poster.tag != card) {
+                                        poster.tag = card
+                                        poster.loadImage(card.posterUrl, card.posterHeaders)
+                                    }
+                                    poster.transitionName = "streamx-poster-$absolutePage"
+                                    poster.contentDescription = card.name
+                                    poster.importantForAccessibility = if (rank <= 1) View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                                        else View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                                    poster.setOnClickListener {
+                                        val distance = absolutePage - motion.page
+                                        if (distance == 0 && !motion.moving && !motion.dragging) onShow(card, poster)
+                                        else if (abs(distance - motion.offset) <= 1.35f) motion.stepTo(distance, reduced)
+                                    }
+                                    poster.isClickable = rank <= 1
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -576,20 +725,28 @@ private fun HeroCarousel(
         ) {
             cards.indices.forEach { index ->
                 val width by animateDpAsState(
-                    if (index == (pager.currentPage % count)) 18.dp else 5.dp,
+                    if (index == featuredIndex(focusedPage, count)) 18.dp else 5.dp,
                     animationSpec = if (reduced) snap() else spring(stiffness = 480f),
                     label = "active poster",
                 )
                 Box(Modifier.size(width, 5.dp).clip(CircleShape).background(
-                    if (index == (pager.currentPage % count)) Color.White else Color(0xFF83909D)
+                    if (index == featuredIndex(focusedPage, count)) Color.White else Color(0xFF83909D)
                 ))
             }
         }
+        val titleStyle = MaterialTheme.typography.headlineMedium.resolveFeaturedTypography(28f, 36f)
+        val metadataStyle = MaterialTheme.typography.bodyMedium.resolveFeaturedTypography(14f, 20f)
+        val density = LocalDensity.current
+        val titleHeight = with(density) { titleStyle.lineHeight.toDp() * 2 }
+        val metadataHeight = with(density) { metadataStyle.lineHeight.toDp() }
         AnimatedContent(
             targetState = focus,
+            modifier = Modifier.fillMaxWidth().clipToBounds(),
             transitionSpec = {
-                if (reduced) fadeIn(snap()) togetherWith fadeOut(snap())
-                else (fadeIn(tween(210)) + slideInVertically(tween(240)) { it / 6 }) togetherWith fadeOut(tween(120))
+                val enter = if (reduced) fadeIn(snap())
+                else fadeIn(tween(210)) + slideInVertically(tween(240)) { it / 6 }
+                val exit = if (reduced) fadeOut(snap()) else fadeOut(tween(120))
+                (enter togetherWith exit).using(null)
             },
             label = "featured metadata",
         ) { card ->
@@ -600,9 +757,10 @@ private fun HeroCarousel(
                 verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 Text(
-                    card.name, style = MaterialTheme.typography.headlineMedium,
+                    card.name, modifier = Modifier.height(titleHeight), style = titleStyle,
                     color = Color.White, fontWeight = FontWeight.SemiBold,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
                 val metadata = listOfNotNull(
                     (loaded?.year ?: card.year)?.toString(),
@@ -610,26 +768,44 @@ private fun HeroCarousel(
                     loaded?.duration?.takeIf { it > 0 }?.let { stringResource(R.string.streamx_runtime_minutes, it) },
                     (loaded?.score ?: card.score)?.toStringNull(minScore = 0.1, maxScore = 10),
                 ).joinToString("  ·  ")
-                if (metadata.isNotBlank()) {
-                    Text(metadata, color = Color(0xFFE0E6EC), style = MaterialTheme.typography.bodyMedium,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    GlassAction(stringResource(R.string.streamx_home_play_now), reduced, primary = true) { onPlay(card) }
-                    GlassAction(
-                        stringResource(if (saved && card == focus) R.string.streamx_home_saved else R.string.streamx_home_watchlist),
-                        reduced, enabled = !saving,
-                    ) {
-                        saving = true
-                        onBookmark(card, loaded) { changed ->
-                            saving = false
-                            if (changed && card == focus) saved = !saved
-                        }
-                    }
-                }
+                Text(
+                    metadata, modifier = Modifier.height(metadataHeight),
+                    color = Color(0xFFE0E6EC), style = metadataStyle,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
             }
         }
+        FeaturedActions(
+            reduced,
+            saved = watchlistStates[focus.apiName to focus.url] == true,
+            onPlay = playFeatured,
+            onBookmark = bookmarkFeatured,
+        )
+    }
+}
+
+@Composable
+private fun FeaturedActions(
+    reduced: Boolean,
+    saved: Boolean,
+    onPlay: () -> Unit,
+    onBookmark: () -> Unit,
+) {
+    val watchlist = stringResource(R.string.streamx_home_watchlist)
+    val savedLabel = stringResource(R.string.streamx_home_saved)
+    FlowRow(
+        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        GlassAction(stringResource(R.string.streamx_home_play_now), reduced, primary = true, onClick = onPlay)
+        GlassAction(
+            if (saved) savedLabel else watchlist,
+            reduced,
+            sizeForLabel = if (saved) watchlist else savedLabel,
+            onClick = onBookmark,
+        )
     }
 }
 

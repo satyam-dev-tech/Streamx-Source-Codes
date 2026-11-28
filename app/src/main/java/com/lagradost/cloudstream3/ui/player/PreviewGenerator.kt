@@ -218,7 +218,7 @@ class PreviewGenerator : IPreviewGenerator {
             }
 
             else -> {
-                Log.i("PreviewImg", "unsupported format for $link")
+                Log.i("PreviewImg", "Unsupported preview format")
             }
         }
     }
@@ -320,7 +320,7 @@ private class M3u8PreviewGenerator(override var params: ImageParams) : IPreviewG
         currentJob?.cancel()
         currentJob = ioSafe {
             withContext(Dispatchers.IO) {
-                Log.i(TAG, "Loading with url = $url headers = $headers")
+                Log.i(TAG, "Loading preview source")
                 //tmpFile =
                 //    File.createTempFile("video", ".ts", context.cacheDir).apply {
                 //        deleteOnExit()
@@ -481,7 +481,7 @@ private class Mp4PreviewGenerator(override var params: ImageParams) : IPreviewGe
     fun load(url: String, headers: Map<String, String>) {
         currentJob?.cancel()
         currentJob = ioSafe {
-            Log.i(TAG, "Loading with url = $url headers = $headers")
+            Log.i(TAG, "Loading preview source")
             clear(true)
             retriever.setDataSource(url, headers)
             start(this)

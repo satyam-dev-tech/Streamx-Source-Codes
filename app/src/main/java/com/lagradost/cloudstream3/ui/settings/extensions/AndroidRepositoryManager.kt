@@ -14,7 +14,6 @@ import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.plugins.ExtensionApproval
 import com.lagradost.cloudstream3.plugins.PluginManager.deletePlugin
 import com.lagradost.cloudstream3.plugins.PluginManager.getPluginPath
-import com.lagradost.cloudstream3.plugins.PluginManager.unloadPlugin
 import com.lagradost.cloudstream3.plugins.RepositoryManager.PREBUILT_REPOSITORIES
 import com.lagradost.cloudstream3.plugins.RepositoryManager.addRepository
 import com.lagradost.cloudstream3.plugins.RepositoryManager.convertRawGitUrl
@@ -35,9 +34,6 @@ import kotlinx.collections.immutable.toPersistentList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.concurrent.TimeUnit
 import kotlin.uuid.Uuid
 
@@ -142,7 +138,9 @@ object AndroidRepositoryManager : RepositoryManager {
                             repositoryUrl = url,
                             pluginUrl = plugin.url,
                             internalName = plugin.internalName,
-                            digest = DigestPair.parse(plugin.fileHash)
+                            digest = DigestPair.parse(plugin.fileHash),
+                            version = plugin.version,
+                            apiVersion = plugin.apiVersion,
                         ),
                         status = PluginStatus.Idle,
                         downloadLocation = if (file.exists()) {
@@ -176,7 +174,23 @@ object AndroidRepositoryManager : RepositoryManager {
         )
 
         ExtensionApproval.requireHttps(source.pluginUrl)
-        if (!isFileDigest(file, source.digest) || !ExtensionApproval.isApproved(context, file)) {
+        val data = PluginData(
+            internalName = source.internalName,
+            url = source.pluginUrl,
+            isOnline = true,
+            filePath = file.absolutePath,
+            version = source.version ?: PLUGIN_VERSION_NOT_SET,
+            apiVersion = source.apiVersion,
+        )
+        val approved = ExtensionApproval.isApproved(context, file)
+        val matchesRepository = if (source.digest != null) {
+            isFileDigest(file, source.digest)
+        } else {
+            // An absent checksum is not proof that a previously approved package has changed.
+            val installed = PluginManager.getPluginsOnline().firstOrNull { it.filePath == file.absolutePath }
+            source.version == null || source.version == installed?.version
+        }
+        if (!approved || !matchesRepository) {
             val tempFile = File.createTempFile("extension-", ".cs3", context.cacheDir)
             try {
                 val url = convertRawGitUrl(source.pluginUrl)
@@ -186,6 +200,7 @@ object AndroidRepositoryManager : RepositoryManager {
                 check(http.isSuccessful && http.request.url.isHttps) { "Extension download failed." }
                 response.body.use { body ->
                     tempFile.outputStream().use { output ->
+                        PluginManager.ensureReadOnly(tempFile)
                         ApkUpdater.transfer(
                             writeStream = output,
                             readStream = body.byteStream(),
@@ -207,17 +222,7 @@ object AndroidRepositoryManager : RepositoryManager {
                     context, tempFile, source.internalName, source.pluginUrl
                 ) ?: throw ErrorLoadingException("Extension approval cancelled")
 
-                file.parentFile?.mkdirs()
-                try {
-                    Files.move(
-                        tempFile.toPath(), file.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE,
-                    )
-                } catch (_: AtomicMoveNotSupportedException) {
-                    Files.move(tempFile.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                }
-                unloadPlugin(file.absolutePath)
-                ExtensionApproval.save(context, file, digest)
+                PluginManager.installApprovedPlugin(context, tempFile, file, digest, data)
             } finally {
                 tempFile.delete()
             }
@@ -225,20 +230,7 @@ object AndroidRepositoryManager : RepositoryManager {
 
         if (!ExtensionApproval.isEnabled(context, file)) return@withContext file.absolutePath
 
-        val result = PluginManager.loadPlugin(
-            context = context,
-            file = file,
-            data = PluginData(
-                internalName = source.internalName,
-                url = source.pluginUrl,
-                isOnline = true,
-                filePath = file.absolutePath,
-                version = PLUGIN_VERSION_NOT_SET
-            )
-        )
-        if (!result) {
-            throw ErrorLoadingException("Unable to load plugin ${source.internalName}")
-        }
+        PluginManager.loadPluginOrThrow(context, file, data)
 
         return@withContext file.absolutePath
     }

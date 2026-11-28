@@ -64,6 +64,7 @@ import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.MainActivity.Companion.afterRepositoryLoadedEvent
 import com.lagradost.cloudstream3.R
+import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.isMovieType
@@ -469,13 +470,12 @@ object AppContextUtils {
         } ?: default
         val langs = this.getApiProviderLangSettings()
         val hasUniversal = langs.contains(AllLanguagesName)
-        val allApis =
-            apis.filter { api -> (hasUniversal || langs.contains(api.lang)) && (api.hasMainPage || !hasHomePageIsRequired) }
-        return if (currentPrefMedia.isEmpty()) {
-            allApis
-        } else {
-            // Filter API depending on preferred media type
-            allApis.filter { api -> api.supportedTypes.any { currentPrefMedia.contains(it.ordinal) } }
+        return apis.filter { api ->
+            PluginManager.isProviderReady(api) && PluginManager.guardProvider(api, "Provider discovery") {
+                (hasUniversal || langs.contains(api.lang)) &&
+                    (!hasHomePageIsRequired || api.hasMainPage) &&
+                    (currentPrefMedia.isEmpty() || api.supportedTypes.any { it.ordinal in currentPrefMedia })
+            } == true
         }
     }
 

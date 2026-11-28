@@ -46,6 +46,7 @@ import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultLivePlaybackSpeedControl
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -118,6 +119,8 @@ import java.io.File
 import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSession
@@ -152,6 +155,22 @@ class CS3IPlayer : IPlayer {
     var cacheSize = 0L
     var simpleCacheSize = 0L
     var videoBufferMs = 0L
+    internal var streamingSession: StreamingSession? = null
+        private set
+    private var streamingDns: AtomicLong? = null
+    private val recoveryHandler = Handler(Looper.getMainLooper())
+    private var pendingRecovery: Runnable? = null
+
+    internal fun isAutomaticVideoQuality(): Boolean =
+        streamingSession?.manualSelection != true &&
+            exoPlayer?.trackSelectionParameters?.overrides?.values?.none { it.type == TRACK_TYPE_VIDEO } != false
+
+    internal fun resetVideoQuality() {
+        val player = exoPlayer ?: return
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(TRACK_TYPE_VIDEO).build()
+        streamingSession?.setManualSelection(false)
+    }
 
     val imageGenerator = IPreviewGenerator.new()
 
@@ -362,6 +381,7 @@ class CS3IPlayer : IPlayer {
     }
 
     override fun setMaxVideoSize(width: Int, height: Int, id: String?) {
+        streamingSession?.setManualSelection(true)
         if (id != null) {
             val videoTrack =
                 exoPlayer?.currentTracks?.groups?.filter { it.type == TRACK_TYPE_VIDEO }
@@ -600,6 +620,10 @@ class CS3IPlayer : IPlayer {
     }
 
     private fun releasePlayer(saveTime: Boolean = true) {
+        pendingRecovery?.let(recoveryHandler::removeCallbacks)
+        pendingRecovery = null
+        streamingSession?.close()
+        streamingSession = null
         Log.i(TAG, "releasePlayer")
         eventLooperIndex += 1
         if (saveTime)
@@ -743,6 +767,7 @@ class CS3IPlayer : IPlayer {
             }
 
         private var simpleCache: SimpleCache? = null
+        private val cronetCallbacks = Executors.newSingleThreadExecutor()
 
         /// Create a small factory for small things, no cache, no cronet
         private fun createOnlineSource(
@@ -802,35 +827,36 @@ class CS3IPlayer : IPlayer {
             link: ExtractorLink,
             engine: CronetEngine?,
             interceptor: Interceptor?,
+            dnsTiming: AtomicLong?,
         ): HttpDataSource.Factory {
             val userAgent = link.headers.entries.find {
                 it.key.equals("User-Agent", ignoreCase = true)
             }?.value ?: USER_AGENT
 
-            val source = if (interceptor == null) {
-                if (engine == null) {
-                    Log.d(TAG, "Using DefaultHttpDataSource for $link")
-                    OkHttpDataSource.Factory(app.baseClient).setUserAgent(userAgent)
-                } else {
-                    Log.d(TAG, "Using CronetDataSource for $link")
-                    CronetDataSource.Factory(engine, Executors.newSingleThreadExecutor())
-                        .setUserAgent(userAgent)
-                        .setConnectionTimeoutMs(CRONET_TIMEOUT_MS)
-                        .setReadTimeoutMs(CRONET_TIMEOUT_MS)
-                        .setResetTimeoutOnRedirects(true)
-                        .setHandleSetCookieRequests(true)
-                }
+            val source = if (interceptor == null && engine != null) {
+                CronetDataSource.Factory(engine, cronetCallbacks)
+                    .setUserAgent(userAgent)
+                    .setConnectionTimeoutMs(CRONET_TIMEOUT_MS)
+                    .setReadTimeoutMs(CRONET_TIMEOUT_MS)
+                    .setResetTimeoutOnRedirects(true)
+                    .setHandleSetCookieRequests(true)
             } else {
-                Log.d(TAG, "Using OkHttpDataSource for $link")
                 val client = app.baseClient.newBuilder()
-                    .addInterceptor(interceptor)
+                    .connectTimeout(12, TimeUnit.SECONDS)
+                    .readTimeout(20, TimeUnit.SECONDS)
+                    .apply {
+                        interceptor?.let { addInterceptor(it) }
+                        dnsTiming?.let { timing -> eventListenerFactory { StreamingDnsTiming(timing) } }
+                    }
                     .build()
                 OkHttpDataSource.Factory(client).setUserAgent(userAgent)
             }
 
             // Do no include empty referer, if the provider wants those they can use the header map.
             val refererMap =
-                if (link.referer.isBlank()) emptyMap() else mapOf("referer" to link.referer)
+                if (link.referer.isBlank() || link.headers.keys.any { it.equals("Referer", ignoreCase = true) }) {
+                    emptyMap()
+                } else mapOf("Referer" to link.referer)
 
             // These are extra headers the browser like to insert, not sure if we want to include them
             // for WIDEVINE/drm as well? Do that if someone gets 404 and creates an issue.
@@ -1091,10 +1117,15 @@ class CS3IPlayer : IPlayer {
          **/
         maxVideoHeight: Int? = null,
         /** External audio tracks to merge with the video */
-        audioSources: List<MediaSource> = emptyList()
+        audioSources: List<MediaSource> = emptyList(),
+        bandwidth: DefaultBandwidthMeter,
     ): ExoPlayer {
+        val network = streamNetwork(context)
+        val profile = streamBuffer(network.cellular || network.metered, videoBufferMs)
+        val policy = StreamLoadErrorPolicy()
         val exoPlayerBuilder =
             ExoPlayer.Builder(context)
+                .setBandwidthMeter(bandwidth)
                 .setMediaSourceFactory(
                     DefaultMediaSourceFactory(context).setLiveTargetOffsetMs(
                         PREFERRED_LIVE_OFFSET
@@ -1290,16 +1321,22 @@ class CS3IPlayer : IPlayer {
                             30000,
                             true
                         )
-                        .setBufferDurationsMs(
-                            DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
-                            if (videoBufferMs <= 0) {
-                                DefaultLoadControl.DEFAULT_MAX_BUFFER_MS
+                        .apply {
+                            if (onlineSource != null) {
+                                setBufferDurationsMsForStreaming(profile.minimum, profile.maximum, profile.startup, profile.recovery)
+                                setPrioritizeTimeOverSizeThresholdsForStreaming(false)
                             } else {
-                                videoBufferMs.toInt()
-                            },
-                            DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
-                            DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
-                        ).build()
+                                val maximum = videoBufferMs.takeIf { it > 0 }
+                                    ?.coerceIn(DefaultLoadControl.DEFAULT_MIN_BUFFER_MS.toLong(), Int.MAX_VALUE.toLong())
+                                    ?.toInt() ?: DefaultLoadControl.DEFAULT_MAX_BUFFER_MS
+                                setBufferDurationsMs(
+                                    DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
+                                    maximum,
+                                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+                                )
+                            }
+                        }.build()
                 )
 
         // Because "Java rules" the media3 team hates to do open classes so we have to copy paste the entire thing to add a custom extractor
@@ -1322,7 +1359,7 @@ class CS3IPlayer : IPlayer {
         }
 
         val defaultMediaSourceFactory = if (dataSourceFactory != null) {
-            DefaultMediaSourceFactory(dataSourceFactory, extractorFactor)
+            DefaultMediaSourceFactory(dataSourceFactory, extractorFactor).setLoadErrorHandlingPolicy(policy)
         } else {
             DefaultMediaSourceFactory(context, extractorFactor)
         }
@@ -1350,6 +1387,7 @@ class CS3IPlayer : IPlayer {
                             .build(drmCallback)
 
                         DashMediaSource.Factory(client)
+                            .setLoadErrorHandlingPolicy(policy)
                             .setDrmSessionManagerProvider { manager }
                             .createMediaSource(item.mediaItem)
                     }
@@ -1371,6 +1409,7 @@ class CS3IPlayer : IPlayer {
                             .build(drmCallback)
 
                         DashMediaSource.Factory(client)
+                            .setLoadErrorHandlingPolicy(policy)
                             .setDrmSessionManagerProvider { manager }
                             .createMediaSource(item.mediaItem)
                     }
@@ -1456,6 +1495,8 @@ class CS3IPlayer : IPlayer {
 
             // ye this has to be a val for whatever reason
             // this makes no sense
+            val bandwidth = DefaultBandwidthMeter.Builder(context.applicationContext)
+                .setResetOnNetworkTypeChange(true).build()
             exoPlayer = buildExoPlayer(
                 context,
                 mediaSlices,
@@ -1470,7 +1511,17 @@ class CS3IPlayer : IPlayer {
                 maxVideoHeight = maxVideoHeight,
                 audioSources = audioSources,
                 onlineSource = onlineSource,
+                bandwidth = bandwidth,
             )
+
+            if (onlineSource != null) {
+                exoPlayer?.let { player ->
+                    streamingSession = StreamingSession(
+                        context.applicationContext, player, bandwidth, settings.player.streamingMode.get(),
+                        maxVideoHeight, streamingDns,
+                    )
+                }
+            }
 
             event(PlayerAttachedEvent(exoPlayer))
             exoPlayer?.prepare()
@@ -1598,14 +1649,27 @@ class CS3IPlayer : IPlayer {
                     }
                 }
 
+                private var recoveryAttempts = 0
+
                 override fun onPlayerError(error: PlaybackException) {
-                    // If the Network fails then ignore the exception if the duration is set.
-                    // This is to switch mirrors automatically if the stream has not been fetched, but
-                    // allow playing the buffer without internet as then the duration is fetched.
                     when {
-                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
-                                && exoPlayer?.duration != TIME_UNSET -> {
-                            exoPlayer?.prepare()
+                        onlineSource != null && error.errorCode in setOf(
+                            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                        ) -> {
+                            val player = exoPlayer ?: return
+                            if (recoveryAttempts >= 2) {
+                                event(ErrorEvent(error))
+                                return
+                            }
+                            val delayMs = 1_000L shl recoveryAttempts++
+                            val retry = Runnable {
+                                pendingRecovery = null
+                                if (exoPlayer === player && player.playerError === error) player.prepare()
+                            }
+                            pendingRecovery?.let(recoveryHandler::removeCallbacks)
+                            pendingRecovery = retry
+                            recoveryHandler.postDelayed(retry, delayMs)
                         }
 
                         error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW -> {
@@ -1699,7 +1763,7 @@ class CS3IPlayer : IPlayer {
                 }
             }.also { playerListener = it })
         } catch (t: Throwable) {
-            Log.e(TAG, "loadExo error", t)
+            Log.e(TAG, "Player setup failed: ${t.javaClass.simpleName}")
             event(ErrorEvent(t))
         }
     }
@@ -1824,7 +1888,7 @@ class CS3IPlayer : IPlayer {
                 val dataSourceFactory = createOnlineSource(audio.headers, interceptor)
                 DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to create audio source for ${audio.url}: ${e.message}")
+                Log.e(TAG, "Audio source setup failed: ${e.javaClass.simpleName}")
                 null
             }
         }
@@ -1862,7 +1926,7 @@ class CS3IPlayer : IPlayer {
     @SuppressLint("UnsafeOptInUsageError")
     @MainThread
     private fun loadOnlinePlayer(context: Context, link: ExtractorLink, retry: Boolean = false) {
-        Log.i(TAG, "loadOnlinePlayer $link")
+        Log.i(TAG, "Loading online playback")
         try {
             val mime = when (link.type) {
                 ExtractorLinkType.M3U8 -> MimeTypes.APPLICATION_M3U8
@@ -2003,12 +2067,11 @@ class CS3IPlayer : IPlayer {
             val provider = getApiFromNameNull(link.source)
             val interceptor: Interceptor? = provider?.getVideoInterceptor(link)
 
-            val onlineSourceFactory =
-                createVideoSource(
-                    link = link,
-                    engine = tryCreateEngine(context, simpleCacheSize),
-                    interceptor = interceptor
-                )
+            val engine = if (interceptor == null) tryCreateEngine(context, simpleCacheSize) else null
+            streamingDns = if (engine == null && AppSettings(context).player.streamingDiagnostics.get()) {
+                AtomicLong(-1)
+            } else null
+            val onlineSourceFactory = createVideoSource(link, engine, interceptor, streamingDns)
 
             val offlineSourceFactory = context.createOfflineSource()
 
@@ -2034,7 +2097,7 @@ class CS3IPlayer : IPlayer {
                 onlineSource = onlineSourceFactory
             )
         } catch (t: Throwable) {
-            Log.e(TAG, "loadOnlinePlayer error", t)
+            Log.e(TAG, "Online playback setup failed: ${t.javaClass.simpleName}")
             event(ErrorEvent(t))
         }
     }

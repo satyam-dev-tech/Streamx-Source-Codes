@@ -158,6 +158,8 @@ class ProviderPreferences(preferences: PreferenceStore) {
 class PlayerPreferences(preferences: PreferenceStore) {
     val episodeSync = preferences.getBoolean("episode_sync_enabled_key", true)
     val defaultPlayer = preferences.getString("player_default_key", "")
+    val streamingMode = preferences.getString("streamx_streaming_mode", "auto")
+    val streamingDiagnostics = preferences.getBoolean("streamx_streaming_diagnostics", false)
     val limitPlayerTitle = preferences.getInt("prefer_limit_title_key", 0)
     val hidePlayerControlNames = preferences.getBoolean("hide_player_control_names_key", false)
     val showName = preferences.getBoolean("show_name", true)

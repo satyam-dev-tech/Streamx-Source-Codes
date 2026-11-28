@@ -16,7 +16,9 @@ import com.lagradost.api.setContext
 import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.mvvm.safeAsync
+import com.lagradost.cloudstream3.plugins.ExtensionApproval
 import com.lagradost.cloudstream3.plugins.PluginManager
+import com.lagradost.cloudstream3.plugins.shouldEnterCrashRecovery
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
 import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
@@ -39,6 +41,7 @@ import kotlin.concurrent.thread
 import kotlin.system.exitProcess
 
 class ExceptionHandler(
+    private val appContext: Context,
     val errorFile: File,
     val onError: (() -> Unit)
 ) : Thread.UncaughtExceptionHandler {
@@ -50,6 +53,11 @@ class ExceptionHandler(
     }
 
     override fun uncaughtException(thread: Thread, error: Throwable) {
+        val extension = runCatching { PluginManager.extensionForCrash(error)?.let(::File) }.getOrNull()
+        val quarantined = extension != null && runCatching {
+            ExtensionApproval.quarantine(appContext, extension)
+        }.getOrDefault(false)
+        val recovery = shouldEnterCrashRecovery(startupRestartMarker.exists(), quarantined)
         try {
             val threadId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
                 thread.threadId()
@@ -59,7 +67,9 @@ class ExceptionHandler(
             }
 
             PrintStream(errorFile).use { ps ->
-                ps.println("Currently loading extension: ${PluginManager.currentlyLoading ?: "none"}")
+                ps.println(if (recovery) "Recovery: safe-mode" else "Recovery: normal")
+                ps.println("Extension: ${extension?.nameWithoutExtension ?: "unattributed"}")
+                ps.println("Extension quarantined: $quarantined")
                 ps.println("Fatal exception on thread ${thread.name} ($threadId)")
                 error.printStackTrace(ps)
             }
@@ -81,7 +91,7 @@ class CloudStreamApp : Application(), SingletonImageLoader.Factory {
         // loading an image or GIF in a splash screen activity.
         // buildImageLoader(applicationContext)
 
-        ExceptionHandler(filesDir.resolve("last_error")) {
+        ExceptionHandler(applicationContext, filesDir.resolve("last_error")) {
             val intent = context!!.packageManager.getLaunchIntentForPackage(context!!.packageName)
             startActivity(Intent.makeRestartActivityTask(intent!!.component))
         }.also {

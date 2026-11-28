@@ -10,7 +10,6 @@ import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.amap
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.mvvm.logError
-import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.mvvm.safeAsync
 import com.lagradost.cloudstream3.plugins.PluginManager.getPluginSanitizedFileName
 import com.lagradost.cloudstream3.plugins.PluginManager.unloadPlugin
@@ -210,6 +209,7 @@ object RepositoryManager {
                     check(response.isSuccessful && response.request.url.isHttps)
                     response.body.byteStream().use { body ->
                         tempFile.outputStream().use { output ->
+                            PluginManager.ensureReadOnly(tempFile)
                             val buffer = ByteArray(8192)
                             var total = 0L
                             while (true) {
@@ -296,12 +296,7 @@ object RepositoryManager {
 
         // Unload all plugins, not using deletePlugin since we
         // delete all data and files in deleteRepositoryData
-        safe {
-            file.listFiles { plugin: File ->
-                unloadPlugin(plugin.absolutePath)
-                false
-            }
-        }
+        file.listFiles()?.forEach { plugin -> unloadPlugin(plugin.absolutePath) }
 
         PluginManager.deleteRepositoryData(file.absolutePath)
     }

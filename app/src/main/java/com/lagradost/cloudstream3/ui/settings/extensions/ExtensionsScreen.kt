@@ -102,6 +102,7 @@ import com.lagradost.cloudstream3.CommonActivity.activity
 import com.lagradost.cloudstream3.PROVIDER_STATUS_DOWN
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.plugins.PluginData
 import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.ui.settings.SettingsFragmentScreen
 import com.lagradost.cloudstream3.ui.settings.SettingsProvidersScreen.toStringRes
@@ -862,17 +863,7 @@ object ExtensionsScreen : Screen {
         confirmButton: @Composable ((Modifier) -> Unit),
         onDismissRequest: () -> Unit
     ) {
-        val message = error.toString()
-        val stackTrace = error.stackTraceToString()
-            .lines()
-            .mapNotNull { line ->
-                val trimmed = line.trim()
-                if (!trimmed.startsWith("at ")) return@mapNotNull null
-                // pull "File.kt:42" out of "at com.pkg.Class.method(File.kt:42)"
-                Regex("""\(([^)]+)\)$""").find(trimmed)?.groupValues?.get(1)
-                    ?.replace(":", " ")
-            }
-            .joinToString("\n")
+        val report = remember(error) { error.stackTraceToString() }
 
         val (logFocusRequester, dismissFocusRequester) = remember { FocusRequester.createRefs() }
         val isTv = isLayout(TV)
@@ -910,25 +901,14 @@ object ExtensionsScreen : Screen {
                         LogBoxWhite(LogLevel.Error.identifier)
                         LogBoxBlack(tag)
                     }
+                    WhiteButton(text = stringResource(R.string.streamx_copy_report)) {
+                        scope.launch { clipboard.setPlainText("Extension report", report) }
+                    }
                     LogText(
                         level = LogLevel.Error,
-                        message = message,
-                        onClick = {
-                            scope.launch {
-                                clipboard.setPlainText("Error", message)
-                            }
-                        },
+                        message = report,
+                        onClick = { scope.launch { clipboard.setPlainText("Extension report", report) } },
                     )
-                    if (stackTrace.isNotBlank()) {
-                        LogText(
-                            level = LogLevel.Error,
-                            message = stackTrace,
-                            onClick = {
-                                scope.launch {
-                                    clipboard.setPlainText("Stacktrace", stackTrace)
-                                }
-                            })
-                    }
                 }
             },
             title = {
@@ -954,11 +934,18 @@ object ExtensionsScreen : Screen {
             val scope = rememberCoroutineScope()
             var enabled by remember(extensionFile) {
                 mutableStateOf(extensionFile?.let {
-                    ExtensionApproval.isEnabled(extensionContext, it)
+                    ExtensionApproval.isEnabled(extensionContext, it) &&
+                        !ExtensionApproval.isQuarantined(extensionContext, it)
                 } ?: false)
             }
             var changing by remember { mutableStateOf(false) }
-            var activationFailed by remember { mutableStateOf(false) }
+            var activationFailure by remember { mutableStateOf<Throwable?>(null) }
+            var showActivationReport by remember { mutableStateOf(false) }
+            if (showActivationReport) activationFailure?.let { error ->
+                ErrorDialog(error, "Extension activation", confirmButton = {}) {
+                    showActivationReport = false
+                }
+            }
             val dismissFocusRequester = remember { FocusRequester() }
             LaunchedEffect(Unit) {
                 if (isTv) {
@@ -1007,11 +994,21 @@ object ExtensionsScreen : Screen {
                                                     if (requested) {
                                                         val data = PluginManager.getPluginsOnline()
                                                             .firstOrNull { it.filePath == extensionFile.absolutePath }
-                                                            ?: return@withContext false
+                                                            ?: plugin.source?.let { source ->
+                                                                PluginData(
+                                                                    source.internalName,
+                                                                    source.pluginUrl,
+                                                                    true,
+                                                                    extensionFile.absolutePath,
+                                                                    plugin.info.version,
+                                                                    source.apiVersion,
+                                                                )
+                                                            } ?: return@withContext false
                                                         approval.setEnabled(extensionContext, extensionFile, true)
-                                                        val loaded = PluginManager.loadPlugin(extensionContext, extensionFile, data)
-                                                        if (!loaded) approval.setEnabled(extensionContext, extensionFile, false)
-                                                        loaded
+                                                        PluginManager.loadPluginOrThrow(
+                                                            extensionContext, extensionFile, data, retryQuarantined = true,
+                                                        )
+                                                        true
                                                     } else {
                                                         approval.setEnabled(extensionContext, extensionFile, false)
                                                         PluginManager.unloadPlugin(extensionFile.absolutePath)
@@ -1019,7 +1016,12 @@ object ExtensionsScreen : Screen {
                                                     }
                                                 }
                                                 if (success) enabled = requested
-                                                activationFailed = !success
+                                                activationFailure = if (success) null
+                                                else IllegalStateException("Extension is missing its installation record. Download it again from the repository.")
+                                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                                throw cancelled
+                                            } catch (error: Exception) {
+                                                activationFailure = error
                                             } finally {
                                                 changing = false
                                             }
@@ -1027,11 +1029,13 @@ object ExtensionsScreen : Screen {
                                     },
                                 )
                             }
-                            if (activationFailed) {
-                                Text(
-                                    stringResource(R.string.streamx_extension_activation_failed),
-                                    color = MaterialTheme.colorScheme.error,
-                                )
+                            if (!enabled && ExtensionApproval.isQuarantined(extensionContext, extensionFile)) {
+                                Text(stringResource(R.string.streamx_extension_quarantined))
+                            }
+                            if (activationFailure != null) {
+                                WhiteButton(text = stringResource(R.string.streamx_extension_report)) {
+                                    showActivationReport = true
+                                }
                             }
                         }
                         ProvideTextStyle(

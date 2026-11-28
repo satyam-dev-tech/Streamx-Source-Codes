@@ -17,14 +17,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
@@ -54,16 +57,18 @@ internal fun streamXDockClearance(): Dp {
     return systemBottom + dimensionResource(R.dimen.streamx_dock_height) + fontExtra + 8.dp
 }
 
-internal val GlassEdge = Color(0x4DFFFFFF)
+internal val GlassEdge = Color(0x58DDEEFF)
+internal val LocalGlassTint = staticCompositionLocalOf { Color(0xFF202B39) }
 
-internal fun Modifier.glassPill(accent: Boolean = false): Modifier = clip(CircleShape)
+internal fun Modifier.glassPill(accent: Boolean = false, tint: Color = Color(0xFF202B39)): Modifier = clip(CircleShape)
     .background(
         Brush.verticalGradient(
-            if (accent) listOf(Color(0xFFF0F1F2), Color(0xFFC7D0D8))
-            else listOf(Color(0x604A525C), Color(0xB11D2229)),
+            if (accent) listOf(Color(0xFFF4F8FF), lerp(Color(0xFFD3E0EF), tint, .12f))
+            else listOf(lerp(tint, Color(0xFFE4F1FF), .24f).copy(alpha = .51f),
+                tint.copy(alpha = .78f)),
         )
     )
-    .border(BorderStroke(1.dp, GlassEdge), CircleShape)
+    .border(BorderStroke(.8.dp, GlassEdge), CircleShape)
 
 @Composable
 internal fun GlassAction(
@@ -72,8 +77,10 @@ internal fun GlassAction(
     modifier: Modifier = Modifier,
     primary: Boolean = false,
     enabled: Boolean = true,
+    sizeForLabel: String? = null,
     onClick: () -> Unit,
 ) {
+    val tint = LocalGlassTint.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -86,7 +93,7 @@ internal fun GlassAction(
             scaleX = scale
             scaleY = scale
             alpha = if (enabled) 1f else 0.6f
-        }.glassPill(primary).clickable(
+        }.glassPill(primary, tint).clickable(
             enabled = enabled,
             interactionSource = interaction,
             indication = null,
@@ -95,6 +102,13 @@ internal fun GlassAction(
         ).defaultMinSize(minHeight = 48.dp).padding(horizontal = 17.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
+        if (sizeForLabel != null) {
+            Text(
+                sizeForLabel,
+                modifier = Modifier.alpha(0f).clearAndSetSemantics {},
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
         Text(
             label,
             style = MaterialTheme.typography.labelLarge,

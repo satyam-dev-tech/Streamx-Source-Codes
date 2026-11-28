@@ -22,7 +22,6 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.fragment.app.FragmentActivity
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.lagradost.cloudstream3.APIHolder
-import com.lagradost.cloudstream3.APIHolder.removePluginMapping
 import com.lagradost.cloudstream3.AllLanguagesName
 import com.lagradost.cloudstream3.AutoDownloadMode
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKey
@@ -33,7 +32,7 @@ import com.lagradost.cloudstream3.InternalAPI
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.MainAPI.Companion.settingsForProvider
 import com.lagradost.cloudstream3.MainActivity.Companion.afterPluginsLoadedEvent
-import com.lagradost.cloudstream3.MainActivity.Companion.lastError
+import com.lagradost.cloudstream3.MainActivity.Companion.crashRecoveryEnabled
 import com.lagradost.cloudstream3.PROVIDER_STATUS_DOWN
 import com.lagradost.cloudstream3.PROVIDER_STATUS_OK
 import com.lagradost.cloudstream3.R
@@ -61,12 +60,18 @@ import com.lagradost.cloudstream3.utils.downloader.DownloadFileManagement.saniti
 import com.lagradost.cloudstream3.utils.extractorApis
 import com.lagradost.cloudstream3.utils.txt
 import dalvik.system.PathClassLoader
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.io.File
-import java.io.InputStreamReader
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.zip.ZipFile
 
 // Different keys for local and not since local can be removed at any time without app knowing, hence the local are getting rebuilt on every app start
 const val PLUGINS_KEY = "PLUGINS_KEY"
@@ -84,6 +89,7 @@ data class PluginData(
     @JsonProperty("isOnline") @SerialName("isOnline") val isOnline: Boolean,
     @JsonProperty("filePath") @SerialName("filePath") val filePath: String,
     @JsonProperty("version") @SerialName("version") val version: Int,
+    @JsonProperty("apiVersion") @SerialName("apiVersion") val apiVersion: Int? = null,
 ) {
     @WorkerThread
     fun toSitePlugin(): SitePlugin {
@@ -197,7 +203,52 @@ object PluginManager {
 
     private val LOCAL_PLUGINS_PATH = CLOUD_STREAM_FOLDER + "plugins"
 
-    var currentlyLoading: String? = null
+    private val lifecycleLock = Mutex()
+    private val initializingPaths = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    internal fun isProviderReady(api: MainAPI): Boolean =
+        api.sourcePlugin?.let { it !in initializingPaths } ?: true
+
+    internal inline fun <T> guardProvider(api: MainAPI, operation: String, block: () -> T): T? =
+        try {
+            block()
+        } catch (error: Throwable) {
+            if (error is CancellationException || error is VirtualMachineError || error is ThreadDeath) throw error
+            Log.w(TAG, "$operation failed for ${api.sourcePlugin?.let { File(it).name } ?: api.javaClass.name}: " +
+                "${error.javaClass.name} at ${error.stackTrace.take(8).joinToString()}")
+            null
+        }
+
+
+    internal fun extensionForCrash(error: Throwable): String? {
+        val loaders = synchronized(classLoaders) { classLoaders.toMap() }
+        var cause: Throwable? = error
+        repeat(8) {
+            val current = cause ?: return null
+            for (frame in current.stackTrace) {
+                val name = frame.className
+                if (name.startsWith("java.") || name.startsWith("android.") ||
+                    name.startsWith("kotlin.") || name.startsWith("kotlinx.")
+                ) continue
+                var match: String? = null
+                for ((loader, path) in loaders) {
+                    val owner = try {
+                        Class.forName(name, false, loader).classLoader
+                    } catch (_: ClassNotFoundException) {
+                        continue
+                    } catch (_: LinkageError) {
+                        continue
+                    }
+                    if (owner !== loader) continue
+                    if (match != null && match != path) return null
+                    match = path
+                }
+                if (match != null) return match
+            }
+            cause = current.cause
+        }
+        return null
+    }
 
     // Maps filepath to plugin
     val plugins: MutableMap<String, BasePlugin> =
@@ -207,8 +258,7 @@ object PluginManager {
     val urlPlugins: MutableMap<String, BasePlugin> =
         LinkedHashMap<String, BasePlugin>()
 
-    private val classLoaders: MutableMap<PathClassLoader, BasePlugin> =
-        HashMap<PathClassLoader, BasePlugin>()
+    private val classLoaders = mutableMapOf<PathClassLoader, String>()
 
     var loadedLocalPlugins = false
         private set
@@ -480,6 +530,7 @@ object PluginManager {
                 pluginData
             )
         }
+        loadedOnlinePlugins = true
     }
 
     /**
@@ -578,7 +629,7 @@ object PluginManager {
 
     /** @return true if safe mode is enabled in any possible way. */
     fun isSafeMode(): Boolean {
-        return checkSafeModeFile() || lastError != null
+        return checkSafeModeFile() || crashRecoveryEnabled
     }
 
     /**
@@ -596,133 +647,190 @@ object PluginManager {
         } ?: false
     }
 
-    /**
-     * @return True if successful, false if not
-     * */
-    internal suspend fun loadPlugin(context: Context, file: File, data: PluginData): Boolean {
-        val fileName = file.nameWithoutExtension
-        val filePath = file.absolutePath
-        return try {
-            if (!ExtensionApproval.isEnabled(context, file)) return false
-            if (!ExtensionApproval.isApproved(context, file)) {
-                Log.w(TAG, "Extension requires approval: $fileName")
-                return false
-            }
-            if (plugins.containsKey(filePath)) return true
+    internal suspend fun installApprovedPlugin(
+        context: Context,
+        staged: File,
+        destination: File,
+        digest: String,
+        data: PluginData,
+    ) = lifecycleLock.withLock {
+        ensureReadOnly(staged)
+        check(destination.parentFile?.let { it.isDirectory || it.mkdirs() } == true) {
+            "Could not create the extension directory"
+        }
+        try {
+            Files.move(staged.toPath(), destination.toPath(),
+                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(staged.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+        unloadPluginLocked(destination.absolutePath)
+        ExtensionApproval.save(context, destination, digest)
+        setPluginData(data)
+    }
 
-            currentlyLoading = fileName
-            Log.i(TAG, "Loading plugin: $data")
-            // Android requires read-only files for dynamic code loading.
-            check(file.setReadOnly() || !file.canWrite()) { "Could not make extension read-only." }
-
-            val loader = PathClassLoader(filePath, context.classLoader)
-            var manifest: BasePlugin.Manifest
-            loader.getResourceAsStream("manifest.json").use { stream ->
-                if (stream == null) {
-                    Log.e(TAG, "Failed to load plugin  $fileName: No manifest found")
-                    return false
-                }
-                InputStreamReader(stream).use { reader ->
-                    manifest = parseJson<BasePlugin.Manifest>(reader.readText())
-                }
-            }
-
-            val name: String = manifest.name ?: "NO NAME".also {
-                Log.d(TAG, "No manifest name for ${data.internalName}")
-            }
-            val version: Int = manifest.version ?: PLUGIN_VERSION_NOT_SET.also {
-                Log.d(TAG, "No manifest version for ${data.internalName}")
-            }
-
-            @Suppress("UNCHECKED_CAST")
-            val pluginClass: Class<*> =
-                loader.loadClass(manifest.pluginClassName) as Class<out BasePlugin?>
-            val pluginInstance: BasePlugin =
-                pluginClass.getDeclaredConstructor().newInstance() as BasePlugin
-
-            pluginInstance.filename = file.absolutePath
-            if (manifest.requiresResources) {
-                Log.d(TAG, "Loading resources for ${data.internalName}")
-                // based on https://stackoverflow.com/questions/7483568/dynamic-resource-loading-from-other-apk
-                val assets = AssetManager::class.java.getDeclaredConstructor().newInstance()
-                val addAssetPath =
-                    AssetManager::class.java.getMethod("addAssetPath", String::class.java)
-                addAssetPath.invoke(assets, file.absolutePath)
-
-                @Suppress("DEPRECATION")
-                (pluginInstance as? Plugin)?.resources = Resources(
-                    assets,
-                    context.resources.displayMetrics,
-                    context.resources.configuration
-                )
-            }
-            synchronized(plugins) {
-                plugins[filePath] = pluginInstance
-            }
-            synchronized(classLoaders) {
-                classLoaders[loader] = pluginInstance
-            }
-            synchronized(urlPlugins) {
-                urlPlugins[data.url ?: filePath] = pluginInstance
-            }
-            if (pluginInstance is Plugin) {
-                pluginInstance.load(context)
-            } else {
-                pluginInstance.load()
-            }
-            setPluginData(data.copy(version = version))
-            notifyProvidersChanged()
-            Log.i(TAG, "Loaded plugin $name successfully")
-            currentlyLoading = null
+    internal suspend fun loadPlugin(context: Context, file: File, data: PluginData): Boolean =
+        try {
+            loadPluginOrThrow(context, file, data)
             true
-        } catch (e: Throwable) {
-            unloadPlugin(filePath)
-            Log.e(TAG, "Failed to load $file: ${Log.getStackTraceString(e)}")
-            showToast(
-                // context.getActivity(), // we are not always on the main thread
-                context.getString(R.string.plugin_load_fail).format(fileName),
-                Toast.LENGTH_LONG
-            )
-            currentlyLoading = null
+        } catch (error: ExtensionLoadException) {
+            Log.w(TAG, error.message.orEmpty())
             false
+        }
+
+    internal suspend fun loadPluginOrThrow(
+        context: Context,
+        file: File,
+        data: PluginData,
+        retryQuarantined: Boolean = false,
+    ) = lifecycleLock.withLock {
+        val trace = ExtensionLoadTrace(data, context)
+        val filePath = file.absolutePath
+        trace.stage = "activation policy"
+        when {
+            checkSafeModeFile() -> throw trace.failure("The Safe Mode file prevents activation.")
+            crashRecoveryEnabled -> throw trace.failure("Safe Mode paused activation. Resume extensions from the startup recovery dialog.")
+            !ExtensionApproval.isEnabled(context, file) -> throw trace.failure("This extension is disabled in settings.")
+            !retryQuarantined && ExtensionApproval.isQuarantined(context, file) -> throw trace.failure(
+                "This version is quarantined. Enable it again to retry or install an updated package.",
+                previousReport = ExtensionApproval.quarantineReport(context, file),
+            )
+        }
+
+        trace.stage = "package approval"
+        val approved = try {
+            ExtensionApproval.isApproved(context, file)
+        } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
+            throw trace.failure("Could not verify the approved package.", error)
+        }
+        if (!approved) throw trace.failure("Package missing, changed, or awaiting approval.")
+        if (retryQuarantined) ExtensionApproval.clearQuarantine(context, file)
+        if (synchronized(plugins) { plugins.containsKey(filePath) }) return@withLock
+
+        initializingPaths.add(filePath)
+        var activated = false
+        try {
+            val version = runExtensionInitialization { initializePlugin(context, file, trace) }
+                ?: error("Extension initialization exceeded 15 seconds")
+            trace.stage = "installed extension registry"
+            setPluginData(data.copy(version = version))
+            activated = true
+        } catch (error: Throwable) {
+            val cause = (error as? java.lang.reflect.InvocationTargetException)?.targetException ?: error
+            if (cause is VirtualMachineError || cause is ThreadDeath) throw cause
+            currentCoroutineContext().ensureActive()
+            val failure = trace.failure("Extension initialization failed.", error)
+            if (trace.stage != "installed extension registry") {
+                ExtensionApproval.quarantine(context, file, failure.stackTraceToString())
+            }
+            throw failure
+        } finally {
+            if (!activated) {
+                unloadPluginLocked(filePath, callHook = false)
+            }
+            initializingPaths.remove(filePath)
+            notifyProvidersChanged()
         }
     }
 
-    fun unloadPlugin(absolutePath: String) {
+    internal fun ensureReadOnly(file: File) {
+        check(file.isFile && (!file.canWrite() || file.setReadOnly()) && !file.canWrite()) {
+            "Could not enforce read-only permissions for the extension package."
+        }
+    }
+
+    private fun initializePlugin(context: Context, file: File, trace: ExtensionLoadTrace): Int {
+        val filePath = file.absolutePath
+        trace.stage = "read-only DEX preparation"
+        ensureReadOnly(file)
+        trace.stage = "package manifest"
+        val manifest = ZipFile(file).use { zip ->
+            val entry = requireNotNull(zip.getEntry("manifest.json")) { "Extension manifest missing" }
+            require(entry.size in 1..65_536) { "Invalid extension manifest size" }
+            zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { reader ->
+                parseJson<BasePlugin.Manifest>(reader.readText())
+            }
+        }
+        val version = manifest.version ?: PLUGIN_VERSION_NOT_SET
+        trace.manifestVersion = manifest.version
+
+        trace.stage = "DEX class resolution"
+        // Use the host application loader so extensions share CloudStream's API classes.
+        val loader = PathClassLoader(filePath, context.applicationContext.classLoader)
+        trace.classLoader = "${loader.javaClass.name} (parent: ${loader.parent?.javaClass?.name})"
+        synchronized(classLoaders) { classLoaders[loader] = filePath }
+        val entryPoint = requireNotNull(manifest.pluginClassName?.takeIf { it.isNotBlank() }) {
+            "Extension manifest has no entry class"
+        }
+        trace.entryPoint = entryPoint
+        val pluginClass = loader.loadClass(entryPoint).asSubclass(BasePlugin::class.java)
+        require(pluginClass.classLoader === loader) { "Extension entry class resolved outside its package: $entryPoint" }
+        trace.stage = "plugin constructor"
+        val pluginInstance = pluginClass.getDeclaredConstructor().newInstance()
+        pluginInstance.filename = filePath
+        if (manifest.requiresResources) {
+            trace.stage = "extension resources"
+            val assets = AssetManager::class.java.getDeclaredConstructor().newInstance()
+            val addAssetPath = AssetManager::class.java.getMethod("addAssetPath", String::class.java)
+            check(addAssetPath.invoke(assets, filePath) != 0) { "Extension resources could not be attached" }
+
+            @Suppress("DEPRECATION")
+            (pluginInstance as? Plugin)?.resources = Resources(
+                assets,
+                context.resources.displayMetrics,
+                context.resources.configuration,
+            )
+        }
+        synchronized(plugins) { plugins[filePath] = pluginInstance }
+        synchronized(urlPlugins) { urlPlugins[trace.data.url ?: filePath] = pluginInstance }
+        trace.stage = "plugin load hook"
+        if (pluginInstance is Plugin) pluginInstance.load(context) else pluginInstance.load()
+        trace.stage = "provider initialization"
+        APIHolder.allProviders.withLock {
+            APIHolder.allProviders.filter { it.sourcePlugin == filePath }
+        }.forEach { it.init() }
+        APIHolder.apiMap = null
+        Log.i(TAG, "Loaded extension ${file.nameWithoutExtension}")
+        return version
+    }
+
+    internal suspend fun unloadPlugin(absolutePath: String) = lifecycleLock.withLock {
+        unloadPluginLocked(absolutePath)
+    }
+
+    private fun unloadPluginLocked(absolutePath: String, callHook: Boolean = true) {
         Log.i(TAG, "Unloading plugin: $absolutePath")
-        val plugin = plugins[absolutePath]
+        val plugin = synchronized(plugins) { plugins[absolutePath] }
         if (plugin == null) {
-            Log.w(TAG, "Couldn't find plugin $absolutePath")
+            synchronized(classLoaders) { classLoaders.values.removeIf { it == absolutePath } }
             return
         }
 
         try {
-            plugin.beforeUnload()
+            if (callHook) plugin.beforeUnload()
         } catch (e: Throwable) {
             Log.e(TAG, "Failed to run beforeUnload $absolutePath: ${Log.getStackTraceString(e)}")
         }
 
         // remove all registered apis
-        APIHolder.apis.filter { api -> api.sourcePlugin == plugin.filename }.forEach {
-            removePluginMapping(it)
-        }
-
         APIHolder.allProviders.withLock {
-            APIHolder.allProviders.removeAll { provider -> provider.sourcePlugin == plugin.filename }
+            APIHolder.allProviders.removeAll { it.sourcePlugin == absolutePath }
+            APIHolder.apis.withLock {
+                APIHolder.apis = APIHolder.apis.filter { it.sourcePlugin != absolutePath }
+                APIHolder.apiMap = null
+            }
         }
 
         extractorApis.withLock {
-            extractorApis.removeAll { provider -> provider.sourcePlugin == plugin.filename }
+            extractorApis.removeAll { provider -> provider.sourcePlugin == absolutePath }
         }
 
         VideoClickActionHolder.allVideoClickActions.withLock {
-            VideoClickActionHolder.allVideoClickActions.removeAll { action -> action.sourcePlugin == plugin.filename }
+            VideoClickActionHolder.allVideoClickActions.removeAll { action -> action.sourcePlugin == absolutePath }
         }
 
-        synchronized(classLoaders) {
-            classLoaders.values.removeIf { v -> v == plugin }
-        }
-
+        synchronized(classLoaders) { classLoaders.values.removeIf { it == absolutePath } }
         synchronized(plugins) {
             plugins.remove(absolutePath)
         }
@@ -783,39 +891,17 @@ object PluginManager {
             if (!requestApproval) return false
             ExtensionApproval.requireHttps(pluginUrl)
             val staged = File.createTempFile("extension-", ".cs3", activity.cacheDir)
-            val newFile = try {
+            val data = PluginData(internalName, pluginUrl, true, file.absolutePath, PLUGIN_VERSION_NOT_SET)
+            try {
                 downloadPluginToFile(activity, pluginUrl, staged, pluginHash) ?: return false
                 val digest = ExtensionApproval.request(activity, staged, internalName, pluginUrl)
                     ?: return false
-                file.parentFile?.mkdirs()
-                java.nio.file.Files.move(
-                    staged.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING
-                )
-                ExtensionApproval.save(activity, file, digest)
-                file
+                installApprovedPlugin(activity, staged, file, digest, data)
             } finally {
                 staged.delete()
             }
-
-            val data = PluginData(
-                internalName,
-                pluginUrl,
-                true,
-                newFile.absolutePath,
-                PLUGIN_VERSION_NOT_SET
-            )
-
-            return if (loadPlugin) {
-                unloadPlugin(file.absolutePath)
-                loadPlugin(
-                    activity,
-                    newFile,
-                    data
-                )
-            } else {
-                setPluginData(data)
-                true
-            }
+            return !loadPlugin || !ExtensionApproval.isEnabled(activity, file) ||
+                loadPlugin(activity, file, data)
         } catch (e: Exception) {
             logError(e)
             return false

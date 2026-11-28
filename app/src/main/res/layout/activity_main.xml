@@ -34,7 +34,7 @@
                               app:labelVisibilityMode="unlabeled"
 
                   -->
-        <com.lagradost.cloudstream3.ui.glass.DockNavigationView
+        <com.lagradost.cloudstream3.ui.glass.AdaptiveGlassNavigation
             android:id="@+id/nav_view"
             tools:viewBindingType="com.google.android.material.bottomnavigation.BottomNavigationView"
             android:layout_height="@dimen/streamx_dock_height"

@@ -36,10 +36,41 @@ internal object ExtensionApproval {
             RepositoryManager.sha256(file) == expected
     }
 
+    fun quarantine(context: Context, file: File, report: String? = null): Boolean {
+        val path = file.absolutePath
+        val preferences = approvals(context)
+        val digest = preferences.getString(path, null) ?: return false
+        return preferences.edit()
+            .putString("quarantine:$path", digest)
+            .putString("quarantine-report:$path", report)
+            .commit()
+    }
+
+    fun isQuarantined(context: Context, file: File): Boolean {
+        val path = file.absolutePath
+        val preferences = approvals(context)
+        val digest = preferences.getString(path, null) ?: return false
+        return digest == preferences.getString("quarantine:$path", null)
+    }
+
+    fun quarantineReport(context: Context, file: File): String? =
+        if (isQuarantined(context, file)) {
+            approvals(context).getString("quarantine-report:${file.absolutePath}", null)
+        } else null
+
+    fun clearQuarantine(context: Context, file: File) {
+        approvals(context).edit(commit = true) {
+            remove("quarantine:${file.absolutePath}")
+            remove("quarantine-report:${file.absolutePath}")
+        }
+    }
+
     fun forget(context: Context, file: File) {
         approvals(context).edit {
             remove(file.absolutePath)
             remove("disabled:${file.absolutePath}")
+            remove("quarantine-report:${file.absolutePath}")
+            remove("quarantine:${file.absolutePath}")
         }
     }
 
@@ -98,6 +129,8 @@ internal object ExtensionApproval {
     }
 
     fun save(context: Context, file: File, digest: String) {
-        approvals(context).edit(commit = true) { putString(file.absolutePath, digest) }
+        check(approvals(context).edit().putString(file.absolutePath, digest).commit()) {
+            "Unable to persist extension approval."
+        }
     }
 }
