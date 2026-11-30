@@ -41,6 +41,7 @@ import com.lagradost.cloudstream3.utils.AppContextUtils.loadResult
 import com.lagradost.cloudstream3.utils.Coroutines.ioSafe
 import com.lagradost.cloudstream3.utils.DOWNLOAD_HEADER_CACHE
 import com.lagradost.cloudstream3.utils.DOWNLOAD_HEADER_CACHE_BACKUP
+import com.lagradost.cloudstream3.utils.ContinueWatchingVisibility
 import com.lagradost.cloudstream3.utils.DataStoreHelper
 import com.lagradost.cloudstream3.utils.DataStoreHelper.deleteAllResumeStateIds
 import com.lagradost.cloudstream3.utils.DataStoreHelper.getAllResumeStateIds
@@ -59,10 +60,13 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 class HomeViewModel : ViewModel() {
     companion object {
-        suspend fun getResumeWatching(): List<DataStoreHelper.ResumeWatchingResult>? {
+        suspend fun getResumeWatching(
+            account: String = DataStoreHelper.currentAccount,
+        ): List<DataStoreHelper.ResumeWatchingResult>? {
             val resumeWatching = withContext(Dispatchers.IO) {
-                getAllResumeStateIds()?.mapNotNull { id ->
-                    getLastWatched(id)
+                val visibility = ContinueWatchingVisibility.snapshot(account)
+                getAllResumeStateIds(account)?.mapNotNull { id ->
+                    getLastWatched(id, account)?.takeIf { visibility.includes(id, it.playbackGeneration) }
                 }?.sortedBy { -it.updateTime }
             }
             val resumeWatchingResult = withContext(Dispatchers.IO) {

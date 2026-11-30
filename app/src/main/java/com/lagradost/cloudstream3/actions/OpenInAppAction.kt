@@ -16,13 +16,15 @@ import com.lagradost.cloudstream3.ui.result.ResultFragment
 import com.lagradost.cloudstream3.utils.UiText
 import com.lagradost.cloudstream3.utils.txt
 import com.lagradost.cloudstream3.utils.AppContextUtils.isAppInstalled
+import com.lagradost.cloudstream3.utils.ContinueWatchingVisibility
 import com.lagradost.cloudstream3.utils.DataStoreHelper
 import java.io.File
 
 fun updateDurationAndPosition(position: Long, duration: Long) {
     if (position <= 0 || duration <= 0) return
     val episode = getKey<ResultEpisode>("last_opened") ?: return
-    DataStoreHelper.setViewPosAndResume(episode.id, position, duration, episode, null)
+    val generation = getKey<Long>("last_opened_resume_generation") ?: 0L
+    DataStoreHelper.setViewPosAndResume(episode.id, position, duration, episode, null, generation)
     ResultFragment.updateUI()
 }
 
@@ -100,6 +102,7 @@ abstract class OpenInAppAction(
         }
         putExtra(context, intent, video, result, index)
         setKey("last_opened", video)
+        setKey("last_opened_resume_generation", ContinueWatchingVisibility.playbackGeneration())
         launchResult(intent)
     }
 

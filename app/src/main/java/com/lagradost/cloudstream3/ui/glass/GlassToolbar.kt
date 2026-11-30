@@ -7,6 +7,8 @@ import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -16,6 +18,7 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
@@ -36,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,14 +51,18 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -71,6 +79,65 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+internal class GlassToolbarDrag(private val scope: CoroutineScope) {
+    var action by mutableStateOf<Int?>(null)
+        private set
+    private var displacement by mutableStateOf(Offset.Zero)
+    private var returning by mutableStateOf(false)
+    private var raw = Offset.Zero
+    private var returnJob: Job? = null
+    private val rebound = Animatable(Offset.Zero, Offset.VectorConverter)
+
+    val offset: Offset get() = if (returning) rebound.value else displacement
+
+    fun start(index: Int, horizontalLimit: Float, verticalLimit: Float) {
+        val current = if (action == index) offset else Offset.Zero
+        returnJob?.cancel()
+        action = index
+        returning = false
+        displacement = current
+        fun unresist(value: Float, limit: Float): Float =
+            value / (1f - abs(value) / limit).coerceAtLeast(.05f)
+        raw = Offset(unresist(current.x, horizontalLimit), unresist(current.y, verticalLimit))
+    }
+
+    fun move(delta: Offset, horizontalLimit: Float, verticalLimit: Float) {
+        raw += delta
+        displacement = Offset(
+            raw.x / (1f + abs(raw.x) / horizontalLimit),
+            raw.y / (1f + abs(raw.y) / verticalLimit),
+        )
+    }
+
+    fun finish(index: Int, velocity: Offset) {
+        if (action != index) return
+        returnJob?.cancel()
+        val from = offset
+        returnJob = scope.launch {
+            rebound.snapTo(from)
+            returning = true
+            rebound.animateTo(
+                Offset.Zero,
+                spring(dampingRatio = .73f, stiffness = 430f),
+                initialVelocity = velocity,
+            )
+            displacement = Offset.Zero
+            action = null
+            returning = false
+        }
+    }
+}
+
+@Composable
+internal fun rememberGlassToolbarDrag(): GlassToolbarDrag {
+    val scope = rememberCoroutineScope()
+    return remember(scope) { GlassToolbarDrag(scope) }
+}
 
 @Composable
 internal fun GlassToolbar(
@@ -78,6 +145,7 @@ internal fun GlassToolbar(
     sceneOrigin: State<Offset>,
     tint: State<Color>,
     pressedAction: Int?,
+    drag: GlassToolbarDrag,
     menuExpanded: Boolean,
     reduced: Boolean,
     content: @Composable RowScope.() -> Unit,
@@ -126,31 +194,58 @@ internal fun GlassToolbar(
                 scaleX = 1f + .041f * pressure
                 scaleY = 1f - .075f * pressure + .13f * pull
             }
-        }.clip(CircleShape)) {
+        }.drawWithCache {
+            val outline = Path()
+            val reflection = Brush.verticalGradient(
+                listOf(Color(0x40E4F1FF), Color.Transparent, Color(0x223F6181)),
+            )
+            val edge = Stroke(.8.dp.toPx())
+            val sideLimit = 12.dp.toPx()
+            val verticalLimit = 24.dp.toPx()
+            onDrawWithContent {
+                if (size.width < size.height || size.height <= 0f) {
+                    this@onDrawWithContent.drawContent()
+                    return@onDrawWithContent
+                }
+                val movement = if (reduced) Offset.Zero else drag.offset
+                val anchor = ((drag.action ?: 1) + .5f) / 3f
+                val focalX = size.width * (if (rtl) 1f - anchor else anchor)
+                val left = (focalX + movement.x - size.height / 2f).coerceIn(-sideLimit, 0f)
+                val right = (focalX + movement.x + size.height / 2f)
+                    .coerceIn(size.width, size.width + sideLimit)
+                val radius = size.height / 2f
+                val top = movement.y.coerceIn(-verticalLimit, 0f)
+                val bottom = size.height + movement.y.coerceIn(0f, verticalLimit)
+                val focus = (focalX + movement.x * .55f).coerceIn(left + radius, right - radius)
+                outline.reset()
+                outline.moveTo(left + radius, 0f)
+                outline.cubicTo(focus, 0f, focus - radius, top, focus, top)
+                outline.cubicTo(focus + radius, top, focus, 0f, right - radius, 0f)
+                outline.cubicTo(right - radius * .45f, 0f, right, radius * .45f, right, radius)
+                outline.cubicTo(right, radius * 1.55f, right - radius * .45f, size.height, right - radius, size.height)
+                outline.cubicTo(focus, size.height, focus + radius, bottom, focus, bottom)
+                outline.cubicTo(focus - radius, bottom, focus, size.height, left + radius, size.height)
+                outline.cubicTo(left + radius * .45f, size.height, left, radius * 1.55f, left, radius)
+                outline.cubicTo(left, radius * .45f, left + radius * .45f, 0f, left + radius, 0f)
+                outline.close()
+                clipPath(outline) {
+                    this@onDrawWithContent.drawContent()
+                    val spill = Offset(-sideLimit, -verticalLimit)
+                    val glassSize = androidx.compose.ui.geometry.Size(
+                        size.width + sideLimit * 2, size.height + verticalLimit * 2,
+                    )
+                    drawRect(tint.value.copy(alpha = if (optics == null) .87f else .57f), spill, glassSize)
+                    drawRect(reflection, spill, glassSize)
+                }
+                drawPath(outline, Color(0x6CE4F1FF), style = edge)
+            }
+        }) {
             if (scene != null && optics != null) {
                 Canvas(Modifier.matchParentSize().graphicsLayer { renderEffect = optics }) {
                     val delta = sceneOrigin.value - origin
                     translate(delta.x, delta.y) { drawLayer(scene) }
                 }
             }
-            Box(Modifier.matchParentSize().drawWithCache {
-                val reflection = Brush.verticalGradient(
-                    listOf(Color(0x40E4F1FF), Color.Transparent, Color(0x223F6181)),
-                )
-                val stroke = .8.dp.toPx()
-                val inset = stroke / 2
-                onDrawBehind {
-                    drawRect(tint.value.copy(alpha = if (optics == null) .87f else .49f))
-                    drawRect(reflection)
-                    drawRoundRect(
-                        color = Color(0x6CE4F1FF),
-                        topLeft = Offset(inset, inset),
-                        size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2),
-                        style = Stroke(stroke),
-                    )
-                }
-            })
         }
         Row(Modifier.padding(horizontal = 3.dp), content = content)
     }
@@ -223,6 +318,8 @@ internal fun GlassToolbarMenu(
 internal fun GlassToolbarAction(
     label: String,
     reduced: Boolean,
+    index: Int,
+    drag: GlassToolbarDrag,
     onPressed: (Boolean) -> Unit,
     onClick: () -> Unit,
     icon: @Composable () -> Unit,
@@ -237,13 +334,43 @@ internal fun GlassToolbarAction(
         label = "toolbar glass pressure",
     )
     val view = LocalView.current
+    val gestures = if (reduced) Modifier else Modifier.pointerInput(drag, index) {
+        val tracker = VelocityTracker()
+        val horizontalLimit = 27.dp.toPx()
+        val verticalLimit = 23.dp.toPx()
+        val speedLimit = 240.dp.toPx()
+        detectDragGestures(
+            onDragStart = {
+                tracker.resetTracking()
+                drag.start(index, horizontalLimit, verticalLimit)
+            },
+            onDrag = { change, movement ->
+                tracker.addPosition(change.uptimeMillis, change.position)
+                drag.move(movement, horizontalLimit, verticalLimit)
+            },
+            onDragEnd = {
+                val velocity = tracker.calculateVelocity()
+                drag.finish(index, Offset(
+                    (velocity.x * .25f).coerceIn(-speedLimit, speedLimit),
+                    (velocity.y * .25f).coerceIn(-speedLimit, speedLimit),
+                ))
+            },
+            onDragCancel = { drag.finish(index, Offset.Zero) },
+        )
+    }
     Box(
-        Modifier.size(48.dp).clickable(interaction, indication = null, role = Role.Button) {
+        Modifier.size(48.dp).then(gestures).clickable(interaction, indication = null, role = Role.Button) {
             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             onClick()
         }.semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            if (!reduced && drag.action == index) {
+                translationX = drag.offset.x
+                translationY = drag.offset.y
+            }
+        }, contentAlignment = Alignment.Center) {
         Box(Modifier.fillMaxSize().drawWithCache {
             val radius = size.minDimension * .36f
             val glint = Brush.radialGradient(listOf(Color.White, Color.Transparent), Offset(size.width / 2, size.height / 2), radius)
@@ -262,5 +389,6 @@ internal fun GlassToolbarAction(
             }
         })
         icon()
+        }
     }
 }

@@ -20,6 +20,8 @@ import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.ui.APIRepository
 import com.lagradost.cloudstream3.utils.AppContextUtils.filterProviderByPreferredMedia
+import com.lagradost.cloudstream3.utils.ContinueWatchingVisibility
+import com.lagradost.cloudstream3.utils.DataStoreHelper
 import com.lagradost.cloudstream3.utils.DataStoreHelper.ResumeWatchingResult
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -37,7 +39,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -100,6 +104,7 @@ internal class StreamXHomeViewModel(application: Application) : AndroidViewModel
     private val inFlightDetails = ConcurrentHashMap<Pair<MainAPI, String>, Deferred<LoadResponse?>>()
     private var lastManualRefresh = 0
     private val cachedThisSession = mutableSetOf<String>()
+    private val resumeLock = Mutex()
     private var resumeJob: Job? = null
     private val onHomeReload: (Boolean) -> Unit = { reload() }
 
@@ -127,10 +132,24 @@ internal class StreamXHomeViewModel(application: Application) : AndroidViewModel
     fun readResume() {
         viewModelScope.launch {
             resumeJob?.cancel()
-            resumeJob = launch {
-                _resume.value = HomeViewModel.getResumeWatching().orEmpty()
-            }
+            resumeJob = launch { resumeLock.withLock { refreshResume() } }
         }
+    }
+
+    private suspend fun refreshResume() {
+        val account = DataStoreHelper.currentAccount
+        val entries = HomeViewModel.getResumeWatching(account).orEmpty()
+        if (DataStoreHelper.currentAccount == account) _resume.value = entries
+    }
+
+    suspend fun dismissResume(parentId: Int?): Boolean = resumeLock.withLock {
+        val account = DataStoreHelper.currentAccount
+        val saved = withContext(Dispatchers.IO) { ContinueWatchingVisibility.dismiss(account, parentId) }
+        if (saved && DataStoreHelper.currentAccount == account) {
+            _resume.update { entries -> if (parentId == null) emptyList() else entries.filterNot { it.parentId == parentId } }
+            refreshResume()
+        }
+        saved
     }
 
     override fun onCleared() {

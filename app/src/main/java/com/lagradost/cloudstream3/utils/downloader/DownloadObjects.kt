@@ -179,6 +179,7 @@ object DownloadObjects {
         @JsonProperty("season") @SerialName("season") val season: Int?,
         @JsonProperty("updateTime") @SerialName("updateTime") val updateTime: Long,
         @JsonProperty("isFromDownload") @SerialName("isFromDownload") val isFromDownload: Boolean,
+        val playbackGeneration: Long = 0L,
     )
 
     data class DownloadStatus(

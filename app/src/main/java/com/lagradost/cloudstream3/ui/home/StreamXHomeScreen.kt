@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -71,6 +73,7 @@ import androidx.compose.ui.res.colorResource
 import com.lagradost.cloudstream3.ui.glass.GlassToolbar
 import com.lagradost.cloudstream3.ui.glass.GlassToolbarAction
 import com.lagradost.cloudstream3.ui.glass.GlassToolbarMenu
+import com.lagradost.cloudstream3.ui.glass.rememberGlassToolbarDrag
 import com.lagradost.cloudstream3.ui.glass.LocalGlassTint
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -119,6 +122,12 @@ internal fun StreamXHome(
     val catalog by viewModel.catalog.collectAsState()
     val selected by viewModel.selected.collectAsState()
     val history by viewModel.resume.collectAsState()
+    val resumeCards = remember(history) { history.distinctBy { it.id ?: it.url } }
+    var lastResumeCards by remember { mutableStateOf(resumeCards) }
+    if (resumeCards.isNotEmpty()) SideEffect { lastResumeCards = resumeCards }
+    var confirmClear by rememberSaveable { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+    val resumeNotice = remember { SnackbarHostState() }
     val context = LocalContext.current
     val view = LocalView.current
     val accountRevision by DataStoreHelper.selectedAccountNumberFlow.collectAsState()
@@ -126,8 +135,24 @@ internal fun StreamXHome(
         DataStoreHelper.accounts.firstOrNull { it.keyIndex == DataStoreHelper.selectedKeyIndex }?.image
     }
     val scope = rememberCoroutineScope()
+    val clearedMessage = stringResource(R.string.streamx_continue_cleared)
+    val removalFailedMessage = stringResource(R.string.streamx_continue_failed)
+    fun dismissResume(parentId: Int?) {
+        if (clearing) return
+        clearing = true
+        scope.launch {
+            val success = try {
+                viewModel.dismissResume(parentId)
+            } finally {
+                clearing = false
+            }
+            if (!success) resumeNotice.showSnackbar(removalFailedMessage)
+            else if (parentId == null) resumeNotice.showSnackbar(clearedMessage)
+        }
+    }
     var reducedMotion by remember { mutableStateOf(GlassMotion.reduced(context)) }
     var showOptions by remember { mutableStateOf(false) }
+    val toolbarDrag = rememberGlassToolbarDrag()
     var pressedToolbarAction by remember { mutableStateOf<Int?>(null) }
     fun updateToolbarPress(index: Int, pressed: Boolean) {
         if (pressed) pressedToolbarAction = index
@@ -146,6 +171,13 @@ internal fun StreamXHome(
     }
     val grouped = remember(shelves, active) { groupShelves(shelves, active) }
     val listState = rememberLazyListState()
+    val carouselOnscreen by remember { derivedStateOf {
+        val info = listState.layoutInfo
+        info.visibleItemsInfo.firstOrNull { it.index == 0 }?.let {
+            // The toolbar and metadata share the item. Stop rotation once the poster itself is offscreen.
+            it.offset + it.size * .65f > info.viewportStartOffset
+        } ?: false
+    } }
     var bookmarkError by remember { mutableStateOf(false) }
     var ambientColors by remember { mutableStateOf(StreamXAmbience.baseline) }
     var ambientArtwork by remember { mutableStateOf<ImageRequest?>(null) }
@@ -157,7 +189,12 @@ internal fun StreamXHome(
         ambientColors.secondary, if (reducedMotion) snap() else tween(530), label = "poster ambient shadows",
     )
     val glassTint = remember { derivedStateOf { lerp(Color(0xFF202B39), topColor.value, .55f) } }
-    val scene = if (Build.VERSION.SDK_INT >= 31) rememberGraphicsLayer() else null
+    val lowMemory = remember(context) {
+        context.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true
+    }
+    val scene = if (Build.VERSION.SDK_INT >= 31 && carouselOnscreen && !lowMemory) {
+        rememberGraphicsLayer()
+    } else null
     val sceneOrigin = remember { mutableStateOf(Offset.Zero) }
     LaunchedEffect(featured.isEmpty()) {
         if (featured.isEmpty()) {
@@ -185,7 +222,7 @@ internal fun StreamXHome(
                         HeroCarousel(
                             cards = featured,
                             reduced = reducedMotion,
-                            visible = listState.firstVisibleItemIndex == 0 && !searchExpanded,
+                            visible = carouselOnscreen && !searchExpanded,
                             viewModel = viewModel,
                             onShow = openPoster,
                             onAmbient = { colors, artwork ->
@@ -230,13 +267,13 @@ internal fun StreamXHome(
                                 color = Color.White,
                             )
                             Box {
-                                GlassToolbar(scene, sceneOrigin, glassTint, pressedToolbarAction, showOptions, reducedMotion) {
-                                    GlassToolbarAction(stringResource(R.string.title_search), reducedMotion, { updateToolbarPress(0, it) }, {
+                                GlassToolbar(scene, sceneOrigin, glassTint, pressedToolbarAction, toolbarDrag, showOptions, reducedMotion) {
+                                    GlassToolbarAction(stringResource(R.string.title_search), reducedMotion, 0, toolbarDrag, { updateToolbarPress(0, it) }, {
                                         searchExpanded = !searchExpanded
                                     }) {
                                         Icon(painterResource(R.drawable.search_icon), null, Modifier.size(22.dp), tint = Color.White)
                                     }
-                                    GlassToolbarAction(stringResource(R.string.streamx_profile), reducedMotion, { updateToolbarPress(1, it) }, profile) {
+                                    GlassToolbarAction(stringResource(R.string.streamx_profile), reducedMotion, 1, toolbarDrag, { updateToolbarPress(1, it) }, profile) {
                                         if (avatar == null) {
                                             Icon(painterResource(R.drawable.ic_outline_account_circle_24), null,
                                                 Modifier.size(23.dp), tint = Color.White)
@@ -253,7 +290,7 @@ internal fun StreamXHome(
                                             )
                                         }
                                     }
-                                    GlassToolbarAction(stringResource(R.string.streamx_home_options), reducedMotion, { updateToolbarPress(2, it) }, {
+                                    GlassToolbarAction(stringResource(R.string.streamx_home_options), reducedMotion, 2, toolbarDrag, { updateToolbarPress(2, it) }, {
                                         showOptions = true
                                     }) {
                                         Icon(painterResource(R.drawable.ic_baseline_more_vert_24), null,
@@ -360,11 +397,27 @@ internal fun StreamXHome(
                 }
             }
 
-            if (history.isNotEmpty()) {
-                item("continue") {
-                    PosterShelf(stringResource(R.string.streamx_home_continue), history.distinctBy { it.id ?: it.url }) {
-                        resume(it, view)
-                    }
+            item("continue") {
+                AnimatedVisibility(
+                    visible = resumeCards.isNotEmpty(),
+                    enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(160)),
+                    exit = if (reducedMotion) fadeOut(snap())
+                    else shrinkVertically(tween(190)) + fadeOut(tween(135)),
+                ) {
+                    PosterShelf(
+                        stringResource(R.string.streamx_home_continue),
+                        resumeCards.ifEmpty { lastResumeCards },
+                        headingAction = {
+                            if (resumeCards.isNotEmpty()) {
+                                TextButton(onClick = { confirmClear = true }, enabled = !clearing) {
+                                    Text(stringResource(R.string.streamx_continue_clear_all))
+                                }
+                            }
+                        },
+                        remove = { card ->
+                            (card as? DataStoreHelper.ResumeWatchingResult)?.parentId?.let(::dismissResume)
+                        },
+                    ) { resume(it, view) }
                 }
             }
             items(grouped, key = { it.key }) { shelf ->
@@ -381,6 +434,25 @@ internal fun StreamXHome(
                     )
                 }
             }
+        }
+        SnackbarHost(resumeNotice, Modifier.align(Alignment.BottomCenter).padding(bottom = safeBottom))
+        if (confirmClear) {
+            AlertDialog(
+                onDismissRequest = { confirmClear = false },
+                shape = RoundedCornerShape(24.dp),
+                containerColor = lerp(background, glassTint.value, .82f),
+                title = { Text(stringResource(R.string.streamx_continue_clear_title)) },
+                text = { Text(stringResource(R.string.streamx_continue_clear_message)) },
+                dismissButton = {
+                    TextButton(onClick = { confirmClear = false }) { Text(stringResource(android.R.string.cancel)) }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmClear = false
+                        dismissResume(null)
+                    }) { Text(stringResource(R.string.streamx_continue_clear_all)) }
+                },
+            )
         }
         if (bookmarkError) {
             AlertDialog(
@@ -815,35 +887,51 @@ private fun FeaturedActions(
 }
 
 @Composable
-private fun PosterShelf(title: String, cards: List<SearchResponse>, open: (SearchResponse) -> Unit) {
+private fun PosterShelf(
+    title: String,
+    cards: List<SearchResponse>,
+    headingAction: (@Composable () -> Unit)? = null,
+    remove: ((SearchResponse) -> Unit)? = null,
+    open: (SearchResponse) -> Unit,
+) {
+    val posters = remember(cards) { cards.distinctBy { it.apiName to it.url } }
     Column(Modifier.padding(top = 17.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            title,
-            Modifier.padding(horizontal = 19.dp),
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = Color.White,
-        )
+        Row(Modifier.fillMaxWidth().padding(horizontal = 19.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold, color = Color.White)
+            headingAction?.invoke()
+        }
         LazyRow(
             contentPadding = PaddingValues(horizontal = 18.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(cards) { card ->
+            items(posters, key = { "${it.apiName}\u0000${it.url}" }, contentType = { (it as? CatalogCard)?.horizontal == true }) { card ->
                 val wide = (card as? CatalogCard)?.horizontal == true
-                Column(
-                    Modifier.width(if (wide) 182.dp else 113.dp)
-                        .clip(RoundedCornerShape(13.dp)).clickable { open(card) },
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Artwork(
-                        card, card.posterUrl,
-                        Modifier.fillMaxWidth().aspectRatio(if (wide) 1.65f else 0.68f)
-                            .clip(RoundedCornerShape(13.dp)),
-                    )
-                    Text(
-                        card.name, color = Color.White, style = MaterialTheme.typography.bodyMedium,
-                        overflow = TextOverflow.Ellipsis, maxLines = 2,
-                    )
+                var showActions by remember { mutableStateOf(false) }
+                Box {
+                    Column(
+                        Modifier.width(if (wide) 182.dp else 113.dp).clip(RoundedCornerShape(13.dp))
+                            .combinedClickable(
+                                onClick = { open(card) },
+                                onLongClick = remove?.let { { showActions = true } },
+                                onLongClickLabel = if (remove != null) stringResource(R.string.streamx_continue_remove) else null,
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Artwork(card, card.posterUrl, Modifier.fillMaxWidth().aspectRatio(if (wide) 1.65f else .68f)
+                            .clip(RoundedCornerShape(13.dp)))
+                        Text(card.name, color = Color.White, style = MaterialTheme.typography.bodyMedium,
+                            overflow = TextOverflow.Ellipsis, maxLines = 2)
+                    }
+                    if (remove != null) {
+                        DropdownMenu(expanded = showActions, onDismissRequest = { showActions = false },
+                            shape = RoundedCornerShape(18.dp), containerColor = LocalGlassTint.current) {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.streamx_continue_remove)) }, onClick = {
+                                showActions = false
+                                remove(card)
+                            })
+                        }
+                    }
                 }
             }
         }

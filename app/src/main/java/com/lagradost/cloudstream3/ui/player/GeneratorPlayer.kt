@@ -144,6 +144,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 @OptIn(UnstableApi::class)
 class GeneratorPlayer : FullScreenPlayer() {
+    private val resumeGeneration = com.lagradost.cloudstream3.utils.ContinueWatchingVisibility.playbackGeneration()
     companion object {
         const val NOTIFICATION_ID = 2326
         const val CHANNEL_ID = 7340
@@ -1761,7 +1762,8 @@ class GeneratorPlayer : FullScreenPlayer() {
             position,
             duration,
             currentMeta,
-            nextMeta
+            nextMeta,
+            resumeGeneration,
         )
 
         var isOpVisible = false

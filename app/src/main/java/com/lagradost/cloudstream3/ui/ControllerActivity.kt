@@ -92,6 +92,7 @@ data class MetadataHolder(
 )
 
 class SelectSourceController(val view: ImageView, val activity: ControllerActivity) : UIController() {
+    private val resumeGeneration = com.lagradost.cloudstream3.utils.ContinueWatchingVisibility.playbackGeneration()
     init {
         view.setImageResource(R.drawable.ic_baseline_playlist_play_24)
         view.setOnClickListener {
@@ -269,6 +270,7 @@ class SelectSourceController(val view: ImageView, val activity: ControllerActivi
                             currentDuration,
                             epData,
                             meta.episodes.getOrNull(index + 1),
+                            resumeGeneration,
                         )
                 } catch (t: Throwable) {
                     logError(t)

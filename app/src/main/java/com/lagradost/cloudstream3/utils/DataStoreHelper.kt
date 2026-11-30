@@ -542,8 +542,8 @@ object DataStoreHelper {
         removeKey("$currentAccount/$RESULT_WATCH_STATE_DATA", id.toString())
     }
 
-    fun getAllResumeStateIds(): List<Int>? {
-        val folder = "$currentAccount/$RESULT_RESUME_WATCHING"
+    fun getAllResumeStateIds(account: String = currentAccount): List<Int>? {
+        val folder = "$account/$RESULT_RESUME_WATCHING"
         return getKeys(folder)?.mapNotNull {
             it.removePrefix("$folder/").toIntOrNull()
         }
@@ -582,6 +582,7 @@ object DataStoreHelper {
         season: Int?,
         isFromDownload: Boolean = false,
         updateTime: Long? = null,
+        playbackGeneration: Long = 0L,
     ) {
         if (parentId == null) return
         setKey(
@@ -594,6 +595,7 @@ object DataStoreHelper {
                 season,
                 updateTime ?: System.currentTimeMillis(),
                 isFromDownload,
+                playbackGeneration,
             )
         )
     }
@@ -608,10 +610,10 @@ object DataStoreHelper {
         removeKey("$currentAccount/$RESULT_RESUME_WATCHING", parentId.toString())
     }
 
-    fun getLastWatched(id: Int?): DownloadObjects.ResumeWatching? {
+    fun getLastWatched(id: Int?, account: String = currentAccount): DownloadObjects.ResumeWatching? {
         if (id == null) return null
         return getKey<DownloadObjects.ResumeWatching>(
-            "$currentAccount/$RESULT_RESUME_WATCHING",
+            "$account/$RESULT_RESUME_WATCHING",
             id.toString(),
         )
     }
@@ -709,7 +711,10 @@ object DataStoreHelper {
      * Sets the position, duration, and resume data of an episode/movie,
      * If nextEpisode is not specified it will not be able to set the next episode as resumable if progress > NEXT_WATCH_EPISODE_PERCENTAGE
      */
-    fun setViewPosAndResume(id: Int?, position: Long, duration: Long, currentEpisode: Any?, nextEpisode: Any?) {
+    fun setViewPosAndResume(
+        id: Int?, position: Long, duration: Long, currentEpisode: Any?, nextEpisode: Any?,
+        playbackGeneration: Long,
+    ) {
         setViewPos(id, position, duration)
         if (id != null) {
             when (val meta = currentEpisode) {
@@ -745,6 +750,7 @@ object DataStoreHelper {
                         resumeMeta.episode,
                         resumeMeta.season,
                         isFromDownload = false,
+                        playbackGeneration = playbackGeneration,
                     )
                 }
 
@@ -755,6 +761,7 @@ object DataStoreHelper {
                         resumeMeta.episode,
                         resumeMeta.season,
                         isFromDownload = true,
+                        playbackGeneration = playbackGeneration,
                     )
                 }
             }

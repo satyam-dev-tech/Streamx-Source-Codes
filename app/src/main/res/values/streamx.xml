@@ -69,4 +69,10 @@
     <string name="streamx_extension_report">View extension error</string>
     <item name="streamx_home_content" type="id" />
     <item name="streamx_discover_content" type="id" />
+    <string name="streamx_continue_clear_all">Clear All</string>
+    <string name="streamx_continue_clear_title">Clear Continue Watching?</string>
+    <string name="streamx_continue_clear_message">This will remove all movies and shows from your Continue Watching list.</string>
+    <string name="streamx_continue_remove">Remove from Continue Watching</string>
+    <string name="streamx_continue_cleared">Continue Watching cleared</string>
+    <string name="streamx_continue_failed">Could not update Continue Watching</string>
 </resources>
