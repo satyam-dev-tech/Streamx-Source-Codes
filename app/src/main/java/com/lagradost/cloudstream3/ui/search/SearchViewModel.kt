@@ -10,16 +10,16 @@ import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKeys
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.SearchResponse
-import com.lagradost.cloudstream3.amap
 import com.lagradost.cloudstream3.mvvm.Resource
-import com.lagradost.cloudstream3.mvvm.debugAssert
-import com.lagradost.cloudstream3.mvvm.debugWarning
 import com.lagradost.cloudstream3.mvvm.launchSafe
 import com.lagradost.cloudstream3.ui.APIRepository
 import com.lagradost.cloudstream3.ui.home.HomeViewModel
 import com.lagradost.cloudstream3.utils.Coroutines.ioSafe
 import com.lagradost.cloudstream3.utils.DataStoreHelper.currentAccount
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -67,6 +67,7 @@ class SearchViewModel : ViewModel() {
     internal var restoredQueryText = ""
     private var currentSearchIndex = 0
     private var onGoingSearch: Job? = null
+    private val providerSlots = Semaphore(4)
 
     fun reloadRepos() {
         repos = apis.withLock { apis.map { APIRepository(it) } }
@@ -122,55 +123,39 @@ class SearchViewModel : ViewModel() {
     private val lock: MutableSet<String> = mutableSetOf()
 
     // ExpandableHomepageList because the home adapter is reused in the search fragment
-    suspend fun expandAndReturn(name: String): HomeViewModel.ExpandableHomepageList? {
-        if (lock.contains(name)) return null
-        val query = lastQuery ?: return null
-        val repo = repos.find { it.name == name } ?: return null
-
-        lock += name
-
-        expandableSearches[name]?.let { current ->
-            debugAssert({ !current.hasNext }) {
-                "Expand called when not needed"
-            }
-
-            val nextPage = current.currentPage + 1
-            val next = repo.search(query, nextPage)
-            if (next is Resource.Success) {
-                val nextValue = next.value
-                expandableSearches[name]?.apply {
-                    this.hasNext = nextValue.hasNext
-                    this.currentPage = nextPage
-
-                    debugWarning({ nextValue.items.any { outer -> this.list.any { it.url == outer.url } } }) {
-                        "Expanded search contained an item that was previously already in the list.\nQuery = $query, ${nextValue.items} = ${this.list}"
-                    }
-
-                    // just to be sure we are not adding the same shit for some reason
-                    // Avoids weird behavior in the recyclerview by recreating the list
-                    this.list = (this.list + nextValue.items).distinctBy { it.url }
-                } ?: debugWarning {
-                    "Expanded an item not in search load named $name, current list is ${expandableSearches.keys}"
+    suspend fun expandAndReturn(name: String): HomeViewModel.ExpandableHomepageList? =
+        withContext(Dispatchers.Main.immediate) {
+            val query = lastQuery ?: return@withContext null
+            val index = currentSearchIndex
+            val repo = repos.find { it.name == name } ?: return@withContext null
+            val current = expandableSearches[name] ?: return@withContext null
+            if (!current.hasNext || !lock.add(name)) return@withContext null
+            try {
+                val nextPage = current.currentPage + 1
+                val next = providerSlots.withPermit {
+                    withContext(Dispatchers.IO) { repo.search(query, nextPage) }
                 }
-            } else {
-                current.hasNext = false
+                if (currentSearchIndex != index || expandableSearches[name] !== current) return@withContext null
+                val item = if (next is Resource.Success) {
+                    ExpandableSearchList(
+                        (current.list + next.value.items).distinctBy { it.url },
+                        nextPage,
+                        next.value.hasNext,
+                    )
+                } else current.copy(hasNext = false)
+                expandableSearches[name] = item
+                val snapshot = expandableSearches.toMap()
+                _currentSearch.value = snapshot
+                val results = withContext(Dispatchers.Default) { bundleSearch(snapshot) }
+                if (currentSearchIndex != index) return@withContext null
+                _searchResponse.value = Resource.Success(results)
+                HomeViewModel.ExpandableHomepageList(HomePageList(name, item.list), item.currentPage, item.hasNext)
+            } finally {
+                lock.remove(name)
             }
-
-            _searchResponse.postValue(Resource.Success(bundleSearch(expandableSearches)))
-            _currentSearch.postValue(expandableSearches)
         }
 
-        lock -= name
-
-        val item = expandableSearches[name] ?: return null
-        return HomeViewModel.ExpandableHomepageList(
-            HomePageList(name, item.list),
-            item.currentPage,
-            item.hasNext
-        )
-    }
-
-    private fun bundleSearch(lists: MutableMap<String, ExpandableSearchList>): ExpandableSearchList {
+    private fun bundleSearch(lists: Map<String, ExpandableSearchList>): ExpandableSearchList {
         if (lists.size == 1) {
             return lists.values.first()
         }
@@ -229,27 +214,31 @@ class SearchViewModel : ViewModel() {
 
             lastQuery = query
 
-            withContext(Dispatchers.IO) { // This interrupts UI otherwise
-                repos.filter { a ->
-                    (ignoreSettings || (providersActive.isEmpty() || providersActive.contains(a.name))) && (!isQuickSearch || a.hasQuickSearch)
-                }.amap { a -> // Parallel
-                    val search = if (isQuickSearch) a.quickSearch(query) else a.search(query, 1)
-                    if (currentSearchIndex != currentIndex) return@amap
-                    if (search is Resource.Success) {
-                        val searchValue = search.value
-                        expandableSearches[a.name] =
-                            ExpandableSearchList(searchValue.items, 1, searchValue.hasNext)
-                    }
-
-                    _currentSearch.postValue(expandableSearches)
-                }
-
-                if (currentSearchIndex != currentIndex) return@withContext // this should prevent rewrite of existing data bug
-
-                _currentSearch.postValue(expandableSearches)
-                val list = bundleSearch(expandableSearches)
-
-                _searchResponse.postValue(Resource.Success(list))
+            val providers = repos.filter { provider ->
+                (ignoreSettings || providersActive.isEmpty() || provider.name in providersActive) &&
+                    (!isQuickSearch || provider.hasQuickSearch)
             }
+            coroutineScope {
+                providers.forEach { provider ->
+                    launch {
+                        val result = providerSlots.withPermit {
+                            withContext(Dispatchers.IO) {
+                                if (isQuickSearch) provider.quickSearch(query) else provider.search(query, 1)
+                            }
+                        }
+                        if (currentSearchIndex == currentIndex && result is Resource.Success) {
+                            expandableSearches[provider.name] =
+                                ExpandableSearchList(result.value.items, 1, result.value.hasNext)
+                            _currentSearch.value = expandableSearches.toMap()
+                        }
+                    }
+                }
+            }
+            if (currentSearchIndex != currentIndex) return@launchSafe
+            val snapshot = expandableSearches.toMap()
+            _currentSearch.value = snapshot
+            val results = withContext(Dispatchers.Default) { bundleSearch(snapshot) }
+            if (currentSearchIndex == currentIndex) _searchResponse.value = Resource.Success(results)
+
         }
 }

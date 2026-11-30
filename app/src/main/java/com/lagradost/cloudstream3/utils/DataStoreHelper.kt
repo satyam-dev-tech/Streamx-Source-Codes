@@ -714,7 +714,18 @@ object DataStoreHelper {
     fun setViewPosAndResume(
         id: Int?, position: Long, duration: Long, currentEpisode: Any?, nextEpisode: Any?,
         playbackGeneration: Long,
-    ) {
+    ) = ContinueWatchingVisibility.serialized {
+        if (duration <= 0L) return@serialized
+        val account = currentAccount
+        val parent = when (currentEpisode) {
+            is ResultEpisode -> currentEpisode.parentId
+            is ExtractorUri -> currentEpisode.parentId
+            else -> null
+        }
+        if (parent != null && position > 0L) {
+            ContinueWatchingVisibility.recordHistory(account, parent, playbackGeneration)
+            if (!ContinueWatchingVisibility.isResumable(account, parent, playbackGeneration)) return@serialized
+        }
         setViewPos(id, position, duration)
         if (id != null) {
             when (val meta = currentEpisode) {
@@ -766,6 +777,10 @@ object DataStoreHelper {
                 }
             }
         }
+    }
+
+    internal fun clearViewPos(account: String, id: Int?) {
+        if (id != null) removeKey("$account/$VIDEO_POS_DUR", id.toString())
     }
 
     fun getViewPos(id: Int?): PosDur? {

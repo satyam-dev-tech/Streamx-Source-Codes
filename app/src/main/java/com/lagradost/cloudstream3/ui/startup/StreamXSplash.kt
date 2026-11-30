@@ -21,6 +21,8 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -84,6 +86,8 @@ private fun StreamXIntroduction(onComplete: () -> Unit) {
 
     val silverPath = stringResource(R.string.streamx_silver_ribbon_path)
     val purplePath = stringResource(R.string.streamx_purple_ribbon_path)
+    val backPath = stringResource(R.string.streamx_ribbon_back_path)
+    val tagline = stringResource(R.string.streamx_tagline)
     Spacer(
         Modifier.fillMaxSize()
             .semantics { contentDescription = "StreamX" }
@@ -92,32 +96,30 @@ private fun StreamXIntroduction(onComplete: () -> Unit) {
             }
             .drawWithCache {
                 val purple = PathParser().parsePathString(purplePath).toPath()
-                val silver = PathParser().parsePathString(silverPath).toPath()
+                val silver = PathParser().parsePathString(silverPath).toPath().apply { fillType = PathFillType.EvenOdd }
+                val back = PathParser().parsePathString(backPath).toPath()
+                val taglinePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    textAlign = android.graphics.Paint.Align.CENTER
+                    textSize = 36f
+                    color = android.graphics.Color.WHITE
+                }
                 val letters = wordmarkPaths.map {
                     PathParser().parsePathString(it).toPath().apply { fillType = PathFillType.EvenOdd }
                 }
-                val purpleStart = Offset(406f, 777f)
-                val purpleEnd = Offset(874f, 416f)
-                val silverStart = Offset(406f, 416f)
-                val silverEnd = Offset(874f, 777f)
+                val purpleStart = Offset(402f, 425f)
+                val silverStart = Offset(375f, 637f)
                 val purpleMetal = Brush.linearGradient(
-                    0f to Color(0xFFF4A8FF), .12f to Color(0xFF922CFF), .32f to Color(0xFF472286),
-                    .51f to Color(0xFF21192F), .76f to Color(0xFF5128A0), .92f to Color(0xFF9136F9),
-                    1f to Color(0xFFD98AFD), start = purpleStart, end = purpleEnd,
+                    0f to Color(0xFFFEFCFF), .35f to Color(0xFF615573),
+                    .56f to Color(0xFF5B1EA7), .81f to Color(0xFF8725FE), 1f to Color(0xFFDC67FF),
+                    start = Offset(464f, 435f), end = Offset(773f, 841f),
                 )
                 val silverMetal = Brush.linearGradient(
-                    0f to Color.White, .16f to Color(0xFFDADBE2), .35f to Color(0xFFA19AC7),
-                    .49f to Color(0xFFC2AEFF), .57f to Color(0xFFF5F3FF), .72f to Color(0xFFA2A1B8),
-                    .90f to Color(0xFF686979), 1f to Color(0xFFB9BAC6), start = silverStart, end = silverEnd,
+                    0f to Color(0xFFA29AB9), .17f to Color(0xFFFFFAFF), .32f to Color(0xFFDFD0F9),
+                    .57f to Color(0xFF59426D), 1f to Color(0xFF08070C),
+                    start = Offset(379f, 739f), end = Offset(796f, 684f),
                 )
-                val purpleReflection = Brush.linearGradient(
-                    0f to Color(0x002B0B61), .47f to Color(0x00392A75), 1f to Color(0xA5E7A2FF),
-                    start = Offset(582f, 584f), end = Offset(665f, 668f),
-                )
-                val silverReflection = Brush.linearGradient(
-                    0f to Color(0xA5FFFFFF), .38f to Color.Transparent, .73f to Color.Transparent,
-                    1f to Color(0x60F2E7FF), start = Offset(600f, 641f), end = Offset(674f, 555f),
-                )
+                val backMetal = Brush.verticalGradient(listOf(Color(0xFF766591), Color(0xFF1C132E), Color(0xFF621CBB)),
+                    485f, 878f)
                 val wordmarkAccent = Brush.linearGradient(
                     listOf(Color(0xFFB737FF), Color(0xFF7130E8)),
                     start = Offset(812f, 831f), end = Offset(902f, 909f),
@@ -127,7 +129,7 @@ private fun StreamXIntroduction(onComplete: () -> Unit) {
                     start = Offset(0f, 0f), end = Offset(126f, 0f),
                 )
                 val edge = Stroke(2.2f)
-                val artworkScale = min(size.width * .72f / 525f, size.height * .68f / 510f)
+                val artworkScale = min(size.width * .72f / 525f, size.height * .68f / 670f)
                 val artworkCenter = Offset(size.width / 2, size.height / 2)
                 onDrawBehind {
                     drawRect(Color.Black)
@@ -135,24 +137,28 @@ private fun StreamXIntroduction(onComplete: () -> Unit) {
                     translate(artworkCenter.x, artworkCenter.y) {
                         scale(artworkScale, artworkScale, pivot = Offset.Zero) {
                             translate(-640f, -640f) {
-                                revealRibbon(purpleStart, -37.65f, StreamXSplashTimeline.purpleRibbon(elapsed)) {
-                                    drawPath(purple, purpleMetal)
-                                    drawPath(purple, purpleReflection)
-                                    drawPath(purple, Color(0x706B31CE), style = edge)
-                                }
-                                revealRibbon(silverStart, 37.65f, StreamXSplashTimeline.silverRibbon(elapsed)) {
+                                revealRibbon(silverStart, 0f, StreamXSplashTimeline.silverRibbon(elapsed)) {
                                     drawPath(silver, silverMetal)
-                                    drawPath(silver, silverReflection)
-                                    drawPath(silver, Color(0x5AFFFFFF), style = edge)
+                                    drawPath(silver, Color(0x38FFFFFF), style = edge)
+                                }
+                                revealRibbon(purpleStart, 0f, StreamXSplashTimeline.purpleRibbon(elapsed)) {
+                                    drawPath(back, backMetal)
+                                    drawPath(silver, silverMetal)
+                                    drawPath(purple, purpleMetal)
+                                    drawPath(purple, Color(0x42FFFFFF), style = edge)
                                 }
                                 letters.forEachIndexed { index, path ->
                                     val progress = letterEasing.transform(StreamXSplashTimeline.letter(elapsed, index))
                                     if (progress > 0f) {
-                                        translate(top = 14f * (1f - progress)) {
+                                        translate(top = 97f + 14f * (1f - progress)) {
                                             if (index == letters.lastIndex) drawPath(path, wordmarkAccent, progress)
                                             else drawPath(path, Color.White, alpha = progress)
                                         }
                                     }
+                                }
+                                taglinePaint.alpha = (StreamXSplashTimeline.tagline(elapsed) * 207f).toInt()
+                                if (taglinePaint.alpha > 0) drawIntoCanvas {
+                                    it.nativeCanvas.drawText(tagline, 640f, 1069f, taglinePaint)
                                 }
                                 val reflection = StreamXSplashTimeline.reflection(elapsed)
                                 if (reflection > 0f && reflection < 1f) {

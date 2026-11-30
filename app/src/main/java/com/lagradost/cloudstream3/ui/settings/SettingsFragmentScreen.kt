@@ -454,6 +454,9 @@ object SettingsFragmentScreen : Screen {
                 title = { Text(stringResource(R.string.streamx_about)) },
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
+                        androidx.compose.foundation.Image(
+                            painterResource(R.drawable.streamx_mark), contentDescription = "StreamX",
+                        )
                         Text(stringResource(R.string.streamx_tagline))
                         Text(stringResource(R.string.streamx_license_summary, BuildConfig.VERSION_NAME))
                         license?.let { Text(it, style = MaterialTheme.typography.bodySmall) }

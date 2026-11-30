@@ -491,6 +491,67 @@ class CS3IPlayer : IPlayer {
         )
     }
 
+    internal data class AudioFormatOption(
+        val group: Tracks.Group,
+        val index: Int,
+        val label: String,
+    )
+
+    internal fun audioFormatOptions(): List<AudioFormatOption> =
+        exoPlayer?.currentTracks?.groups.orEmpty().filter { it.type == TRACK_TYPE_AUDIO }.flatMap { group ->
+            (0 until group.length).map { index ->
+                val format = group.getTrackFormat(index)
+                val codec = when (format.sampleMimeType) {
+                    "audio/ac3" -> "AC-3"
+                    "audio/eac3" -> "E-AC-3"
+                    "audio/eac3-joc" -> "E-AC-3 JOC"
+                    else -> format.sampleMimeType?.substringAfter('/')?.uppercase().orEmpty()
+                }
+                val text = listOfNotNull(format.label ?: format.language, codec.takeIf { it.isNotBlank() },
+                    format.channelCount.takeIf { it > 0 }?.let { "${it}ch" }).joinToString(" · ")
+                AudioFormatOption(group, index, text)
+            }
+        }
+
+    internal fun supportsDirectOutput(option: AudioFormatOption): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < 29) return false
+        val track = option.group.getTrackFormat(option.index)
+        val encoding = when (track.sampleMimeType) {
+            "audio/ac3" -> android.media.AudioFormat.ENCODING_AC3
+            "audio/eac3" -> android.media.AudioFormat.ENCODING_E_AC3
+            "audio/eac3-joc" -> android.media.AudioFormat.ENCODING_E_AC3_JOC
+            else -> return false
+        }
+        val channels = when (track.channelCount) {
+            2 -> android.media.AudioFormat.CHANNEL_OUT_STEREO
+            6 -> android.media.AudioFormat.CHANNEL_OUT_5POINT1
+            8 -> android.media.AudioFormat.CHANNEL_OUT_7POINT1_SURROUND
+            else -> return false
+        }
+        if (track.sampleRate <= 0) return false
+        return runCatching {
+            android.media.AudioTrack.isDirectPlaybackSupported(
+                android.media.AudioFormat.Builder().setEncoding(encoding).setChannelMask(channels)
+                    .setSampleRate(track.sampleRate).build(),
+                android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE).build(),
+            )
+        }.getOrDefault(false)
+    }
+
+    internal fun selectAudioFormat(option: AudioFormatOption) {
+        val player = exoPlayer ?: return
+        if (!option.group.isTrackSupported(option.index) || option.group !in player.currentTracks.groups) return
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setOverrideForType(TrackSelectionOverride(option.group.mediaTrackGroup, option.index)).build()
+    }
+
+    internal fun canBoostVolume(): Boolean {
+        val mime = getVideoTracks().currentAudioTrack?.sampleMimeType ?: return false
+        return mime !in setOf("audio/ac3", "audio/eac3", "audio/eac3-joc", "audio/true-hd", "audio/vnd.dts",
+            "audio/vnd.dts.hd") && compressor?.canBoost() == true
+    }
+
     override fun getVideoTracks(): CurrentTracks {
         val allTrackGroups = exoPlayer?.currentTracks?.groups ?: emptyList()
         val videoTracks = allTrackGroups.filter { it.type == TRACK_TYPE_VIDEO }
@@ -1155,15 +1216,15 @@ class CS3IPlayer : IPlayer {
                         else -> isLayout(PHONE or EMULATOR) to false
                     }
 
-                    // Only create the compressor when the setting is actually enabled.
-                    // When it's off, `compressor` stays null and nothing about the audio
-                    // pipeline is touched — same behaviour as before this feature existed.
+                    // The PCM processor stays attached so gain can change without restarting playback.
+                    // Encoded output bypasses PCM processing.
                     val isCompressorEnabled = settingsManager.getBoolean(
                         context.getString(R.string.compressor_enabled_key),
                         false
                     )
-                    compressor =
-                        if (isCompressorEnabled) DynamicRangeCompressor().apply { restoreSavedSettings() } else null
+                    compressor = DynamicRangeCompressor().apply {
+                        if (isCompressorEnabled) restoreSavedSettings()
+                    }
 
                     val factory =
                         if (isAudioOnly) {
@@ -1559,6 +1620,7 @@ class CS3IPlayer : IPlayer {
 
             exoPlayer?.addListener(object : Player.Listener {
                 override fun onTracksChanged(tracks: Tracks) {
+                    if (!canBoostVolume()) compressor?.boostEnabled = false
                     safe {
                         val textTracks = tracks.groups.filter { it.type == TRACK_TYPE_TEXT }
 

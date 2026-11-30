@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.ViewModel
 import androidx.navigation.fragment.findNavController
 import coil3.compose.AsyncImage
@@ -101,7 +102,7 @@ private fun Discover(catalog: DiscoverCatalogViewModel, manageProviders: () -> U
     var providerName by rememberSaveable { mutableStateOf<String?>(null) }
     var minRating by rememberSaveable { mutableIntStateOf(0) }
     val types = if (shows) series else movies
-    val revision by PluginManager.providerRevision.collectAsState()
+    val revision by PluginManager.providerRevision.collectAsStateWithLifecycle()
     val activeProviders = remember(revision) { apis.toList() }
     val reduced = GlassMotion.reduced(LocalContext.current)
     val providers = remember(activeProviders, types) {

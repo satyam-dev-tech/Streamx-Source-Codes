@@ -47,13 +47,20 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
     private val glassMatrix = Matrix()
     private val lensMatrix = Matrix()
     private val glassLight = LinearGradient(0f, 0f, 0f, 1f,
-        intArrayOf(0x45C8E4FF, 0x081E2D43, 0x303B5678), floatArrayOf(0f, .46f, 1f), Shader.TileMode.CLAMP)
+        intArrayOf(0x2BFFFFFF, 0x08101010, 0x28151515), floatArrayOf(0f, .46f, 1f), Shader.TileMode.CLAMP)
     private val lensLight = LinearGradient(0f, 0f, 0f, 1f,
-        intArrayOf(0x64E8F9FF, 0x25ACCFF5, 0x188CADDC), floatArrayOf(0f, .42f, 1f), Shader.TileMode.CLAMP)
+        intArrayOf(0x42FFFFFF, 0x37CCCCCC, 0x26888888), floatArrayOf(0f, .42f, 1f), Shader.TileMode.CLAMP)
     private val frame = Choreographer.FrameCallback(::animate)
     private val touchExplorationListener = AccessibilityManager.TouchExplorationStateChangeListener { enabled ->
         if (enabled) expand()
     }
+    private val touchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+    private var trackingPointer = false
+    private var draggingSelection = false
+    private var downX = 0f
+    private var downY = 0f
+    private var previousX = 0f
+    private var previousEventTime = 0L
     private var framePending = false
     private var lastFrame = 0L
     private var frameTime = 0L
@@ -65,6 +72,8 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
     private var reducedMotion = false
     private var backdrop: View? = null
     private var opticalGlass: OpticalBackdrop? = null
+    private val hardwareOptics = context.getSystemService(android.app.ActivityManager::class.java)
+        ?.isLowRamDevice != true
     private var opticalUnavailable = false
     private var tint = 0xFF202B39.toInt()
     private var tintFrom = tint
@@ -182,7 +191,7 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
         val compact = gesture.compact && accessibility?.isTouchExplorationEnabled != true
         val morphTarget = if (compact) 1f else 0f
         val moving = settle(morph, morphTarget, elapsed)
-        val sliding = targetSelection.isFinite() && settle(selection, targetSelection, elapsed)
+        val sliding = !draggingSelection && targetSelection.isFinite() && settle(selection, targetSelection, elapsed)
         if (tint != tintTarget) {
             if (tintStart == 0L) tintStart = timestamp
             val progress = if (reducedMotion) 1f else ((timestamp - tintStart) / 480_000_000f).coerceIn(0f, 1f)
@@ -239,12 +248,13 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
         canvas.save()
         canvas.clipPath(clip)
         val source = backdrop
-        val behindGlass = if (Build.VERSION.SDK_INT >= 31 && source != null && canvas.isHardwareAccelerated && !opticalUnavailable) {
+        val behindGlass = if (Build.VERSION.SDK_INT >= 31 && source != null && canvas.isHardwareAccelerated && hardwareOptics && !opticalUnavailable) {
             val optical = opticalGlass ?: runCatching { OpticalBackdrop(context) }
                 .onFailure { opticalUnavailable = true }.getOrNull()?.also { opticalGlass = it }
             optical?.draw(canvas, source, this, capsule, lens, frameTime, morph.velocity + selection.velocity * .55f) == true
         } else false
-        paint.color = ColorUtils.setAlphaComponent(tint, if (behindGlass) 120 else 226)
+        val graphite = ColorUtils.blendARGB(0xFF1D1D1F.toInt(), tint, .14f)
+        paint.color = ColorUtils.setAlphaComponent(graphite, if (behindGlass) 142 else 222)
         canvas.drawRect(capsule, paint)
         glassMatrix.setScale(1f, capsule.height())
         glassMatrix.postTranslate(0f, capsule.top)
@@ -256,8 +266,8 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
         drawSelection(canvas, selectionStretch)
         canvas.restore()
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = .7f * density
-        paint.color = 0x70DEEEFF
+        paint.strokeWidth = .5f * density
+        paint.color = 0x32FFFFFF
         canvas.drawRoundRect(capsule, radius, radius, paint)
         paint.style = Paint.Style.FILL
         for (index in tabs.indices) {
@@ -297,7 +307,7 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
         paint.shader = null
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = .9f * density
-        paint.color = 0x79D5EBFF
+        paint.color = 0x26FFFFFF
         canvas.drawRoundRect(lens, radius, radius, paint)
         if (stretch > density && !reducedMotion) {
             paint.strokeWidth = .65f * density
@@ -309,7 +319,52 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN && !capsule.contains(event.x, event.y)) return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (!capsule.contains(event.x, event.y)) return false
+                trackingPointer = accessibility?.isTouchExplorationEnabled != true && !reducedMotion
+                downX = event.x
+                downY = event.y
+                previousX = event.x
+                previousEventTime = event.eventTime
+            }
+            MotionEvent.ACTION_MOVE -> if (trackingPointer && tabs.isNotEmpty()) {
+                val dx = abs(event.x - downX)
+                if (!draggingSelection && dx > touchSlop && dx > abs(event.y - downY)) {
+                    draggingSelection = true
+                    MotionEvent.obtain(event).also { cancel ->
+                        cancel.action = MotionEvent.ACTION_CANCEL
+                        super.dispatchTouchEvent(cancel)
+                        cancel.recycle()
+                    }
+                }
+                if (draggingSelection) {
+                    val stride = capsule.width() / tabs.size
+                    val visual = ((event.x - capsule.left) / stride - .5f).coerceIn(0f, tabs.lastIndex.toFloat())
+                    val rtl = layoutDirection == View.LAYOUT_DIRECTION_RTL
+                    selection.position = if (rtl) tabs.lastIndex - visual else visual
+                    val dt = (event.eventTime - previousEventTime).coerceAtLeast(1)
+                    selection.velocity = ((event.x - previousX) / stride * 1_000f / dt *
+                        if (rtl) -1f else 1f).coerceIn(-32f, 32f)
+                    previousX = event.x
+                    previousEventTime = event.eventTime
+                    invalidate()
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                trackingPointer = false
+                if (draggingSelection) {
+                    draggingSelection = false
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        tabs.getOrNull(selection.position.roundToInt())?.let { selectedItemId = it.id }
+                    }
+                    updateTarget()
+                    schedule()
+                    return true
+                }
+            }
+        }
         return super.dispatchTouchEvent(event)
     }
 
@@ -353,7 +408,7 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
                 labelLayout = null
             }
             val selected = item.isChecked
-            val tint = if (selected) 0xFFF4FBFF.toInt() else 0xFFE3ECF8.toInt()
+            val tint = if (selected) 0xFFFFFFFF.toInt() else 0xFFC7C7CB.toInt()
             if (sourceIcon !== item.icon) {
                 sourceIcon = item.icon
                 icon = sourceIcon?.let { drawable ->

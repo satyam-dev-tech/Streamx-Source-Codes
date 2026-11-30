@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import com.lagradost.cloudstream3.ui.glass.AdaptiveGlassNavigation
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -119,18 +120,22 @@ internal fun StreamXHome(
     classic: () -> Unit,
     openPoster: (CatalogCard, View) -> Unit,
 ) {
-    val catalog by viewModel.catalog.collectAsState()
-    val selected by viewModel.selected.collectAsState()
-    val history by viewModel.resume.collectAsState()
+    val catalog by viewModel.catalog.collectAsStateWithLifecycle()
+    val selected by viewModel.selected.collectAsStateWithLifecycle()
+    val history by viewModel.resume.collectAsStateWithLifecycle()
     val resumeCards = remember(history) { history.distinctBy { it.id ?: it.url } }
     var lastResumeCards by remember { mutableStateOf(resumeCards) }
     if (resumeCards.isNotEmpty()) SideEffect { lastResumeCards = resumeCards }
+    var showHistory by rememberSaveable { mutableStateOf(false) }
+    var confirmHistory by rememberSaveable { mutableStateOf(false) }
+    val watched by viewModel.watchHistory.collectAsStateWithLifecycle()
+    LaunchedEffect(showHistory) { if (showHistory) viewModel.openWatchHistory() }
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     val resumeNotice = remember { SnackbarHostState() }
     val context = LocalContext.current
     val view = LocalView.current
-    val accountRevision by DataStoreHelper.selectedAccountNumberFlow.collectAsState()
+    val accountRevision by DataStoreHelper.selectedAccountNumberFlow.collectAsStateWithLifecycle()
     val avatar = remember(accountRevision) {
         DataStoreHelper.accounts.firstOrNull { it.keyIndex == DataStoreHelper.selectedKeyIndex }?.image
     }
@@ -308,6 +313,10 @@ internal fun StreamXHome(
                                         showOptions = false
                                         extensions()
                                     })
+                                    DropdownMenuItem(text = { Text(stringResource(R.string.streamx_watch_history)) }, onClick = {
+                                        showOptions = false
+                                        showHistory = true
+                                    })
                                     DropdownMenuItem(text = { Text(stringResource(R.string.streamx_home_refresh), color = Color.White) }, onClick = {
                                         showOptions = false
                                         viewModel.reload()
@@ -436,6 +445,49 @@ internal fun StreamXHome(
             }
         }
         SnackbarHost(resumeNotice, Modifier.align(Alignment.BottomCenter).padding(bottom = safeBottom))
+        if (showHistory && !confirmHistory) {
+            AlertDialog(
+                onDismissRequest = { showHistory = false },
+                title = { Text(stringResource(R.string.streamx_watch_history)) },
+                text = {
+                    if (watched.isEmpty()) Text(stringResource(R.string.streamx_watch_history_empty))
+                    else LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                        items(watched, key = { "${it.apiName}:${it.url}" }) { item ->
+                            TextButton(onClick = {
+                                showHistory = false
+                                open(item, false)
+                            }) { Text(item.name) }
+                        }
+                    }
+                },
+                confirmButton = {
+                    if (watched.isNotEmpty()) TextButton(onClick = { confirmHistory = true }) {
+                        Text(stringResource(R.string.clear_history))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showHistory = false }) { Text(stringResource(android.R.string.ok)) }
+                },
+            )
+        }
+        if (confirmHistory) {
+            AlertDialog(
+                onDismissRequest = { confirmHistory = false },
+                title = { Text(stringResource(R.string.clear_history)) },
+                text = { Text(stringResource(R.string.streamx_history_clear_message)) },
+                dismissButton = {
+                    TextButton(onClick = { confirmHistory = false }) { Text(stringResource(android.R.string.cancel)) }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmHistory = false
+                        scope.launch {
+                            if (!viewModel.clearWatchHistory()) resumeNotice.showSnackbar(removalFailedMessage)
+                        }
+                    }) { Text(stringResource(R.string.clear_history)) }
+                },
+            )
+        }
         if (confirmClear) {
             AlertDialog(
                 onDismissRequest = { confirmClear = false },

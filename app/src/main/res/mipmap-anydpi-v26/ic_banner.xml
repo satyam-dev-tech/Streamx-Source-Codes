@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
-<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@drawable/ic_banner_background"/>
-</adaptive-icon>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@android:color/black" android:width="160dp" android:height="90dp" />
+    <item android:drawable="@drawable/streamx_mark" android:gravity="center" android:width="78dp" android:height="78dp" />
+</layer-list>

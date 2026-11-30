@@ -49,6 +49,12 @@ internal const val COMPRESSOR_MAKEUP_KEY = "player_compressor_makeup"
 @OptIn(UnstableApi::class)
 class DynamicRangeCompressor : AudioProcessor {
 
+    @Volatile var boostEnabled = false
+    @Volatile private var pcmReceived = false
+    private var smoothBoost = 1f
+
+    fun canBoost() = pcmReceived
+
     @Volatile var enabled: Boolean = false
 
     /**
@@ -119,6 +125,7 @@ class DynamicRangeCompressor : AudioProcessor {
     private var lastSampleRate = -1
 
     private var outputBuffer: ByteBuffer = AudioProcessor.EMPTY_BUFFER
+    private var reusableBuffer: ByteBuffer = AudioProcessor.EMPTY_BUFFER
     private var inputEnded = false
 
     // ── AudioProcessor ────────────────────────────────────────────────────────
@@ -147,14 +154,37 @@ class DynamicRangeCompressor : AudioProcessor {
         if (!inputBuffer.hasRemaining()) return
         val remaining = inputBuffer.remaining()
         val out = replaceOutputBuffer(remaining)
-        if (!enabled) { out.put(inputBuffer); out.flip(); return }
-        updateCoefficients()
-        val makeupLinear = dbToLinear(makeupGain)
-        val threshLinear = dbToLinear(threshold)
+        pcmReceived = true
         val bytesPerSample = if (isFloat) 4 else 2
         val frameCount = remaining / (channelCount * bytesPerSample)
-        if (isFloat) processFloat(inputBuffer, out, frameCount, threshLinear, makeupLinear)
-        else processShort(inputBuffer, out, frameCount, threshLinear, makeupLinear)
+        if (enabled) {
+            updateCoefficients()
+            val makeupLinear = dbToLinear(makeupGain)
+            val threshLinear = dbToLinear(threshold)
+            if (isFloat) processFloat(inputBuffer, out, frameCount, threshLinear, makeupLinear)
+            else processShort(inputBuffer, out, frameCount, threshLinear, makeupLinear)
+        } else out.put(inputBuffer)
+
+        val target = if (boostEnabled) 2f else 1f
+        if (target != 1f || smoothBoost > 1.001f) {
+            val rise = 1f / (sampleRate * .028f).coerceAtLeast(1f)
+            for (frame in 0 until frameCount) {
+                smoothBoost += (target - smoothBoost) * rise
+                val start = frame * channelCount * bytesPerSample
+                var peak = 0f
+                for (channel in 0 until channelCount) {
+                    val offset = start + channel * bytesPerSample
+                    val sample = if (isFloat) out.getFloat(offset) else out.getShort(offset) / 32768f
+                    peak = maxOf(peak, kotlin.math.abs(sample))
+                }
+                val gain = if (peak > 0f) minOf(smoothBoost, .98f / peak) else smoothBoost
+                for (channel in 0 until channelCount) {
+                    val offset = start + channel * bytesPerSample
+                    if (isFloat) out.putFloat(offset, out.getFloat(offset) * gain)
+                    else out.putShort(offset, (out.getShort(offset) * gain).toInt().coerceIn(-32768, 32767).toShort())
+                }
+            }
+        }
         out.flip()
     }
 
@@ -224,6 +254,9 @@ class DynamicRangeCompressor : AudioProcessor {
     }
 
     override fun reset() {
+        pcmReceived = false
+        reusableBuffer = AudioProcessor.EMPTY_BUFFER
+        smoothBoost = 1f
         flush()
         format = AudioFormat.NOT_SET
         isFloat = false
@@ -241,11 +274,12 @@ class DynamicRangeCompressor : AudioProcessor {
     }
 
     private fun replaceOutputBuffer(size: Int): ByteBuffer {
-        if (outputBuffer.capacity() < size) {
-            outputBuffer = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
+        if (reusableBuffer.capacity() < size) {
+            reusableBuffer = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
         } else {
-            outputBuffer.clear()
+            reusableBuffer.clear()
         }
+        outputBuffer = reusableBuffer
         return outputBuffer
     }
 

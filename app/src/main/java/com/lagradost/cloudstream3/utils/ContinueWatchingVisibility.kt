@@ -32,6 +32,45 @@ internal object ContinueWatchingVisibility {
         )
     }
 
+    fun <T> serialized(action: () -> T): T = synchronized(lock, action)
+
+    fun isResumable(account: String, id: Int, generation: Long): Boolean {
+        val prefs = preferences() ?: return true
+        return generation >= maxOf(prefs.getLong("$account/all", 0L), prefs.getLong("$account/items/$id", 0L))
+    }
+
+    fun recordHistory(account: String, id: Int, generation: Long) {
+        val prefs = preferences() ?: return
+        if (generation < prefs.getLong("$account/historyCleared", 0L)) return
+        val key = "$account/history/$id"
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong(key, 0L) !in 0L..30_000L) prefs.edit().putLong(key, now).apply()
+    }
+
+    fun history(account: String): Map<Int, Long> {
+        val saved = preferences()?.all.orEmpty()
+        val prefix = "$account/history/"
+        val entries = saved.entries.mapNotNull { (key, value) ->
+            if (!key.startsWith(prefix) || value !is Long) null
+            else key.removePrefix(prefix).toIntOrNull()?.let { it to value }
+        }.toMap()
+        if (saved.containsKey("$account/historyCleared")) return entries
+        // Before the first clear, titles from older builds can also be recovered from resume records.
+        val legacy = DataStoreHelper.getAllResumeStateIds(account).orEmpty().mapNotNull { id ->
+            DataStoreHelper.getLastWatched(id, account)?.let { id to it.updateTime }
+        }.toMap()
+        return legacy + entries
+    }
+
+    fun clearHistory(account: String): Boolean = serialized {
+        val prefs = preferences() ?: return@serialized false
+        val key = "$account/generation"
+        val generation = prefs.getLong(key, 0L) + 1L
+        val edit = prefs.edit().putLong(key, generation).putLong("$account/historyCleared", generation)
+        prefs.all.keys.filter { it.startsWith("$account/history/") }.forEach(edit::remove)
+        edit.commit()
+    }
+
     fun dismiss(account: String, parentId: Int?): Boolean = synchronized(lock) {
         val prefs = preferences() ?: return false
         val key = "$account/generation"
@@ -44,6 +83,14 @@ internal object ContinueWatchingVisibility {
         } else {
             edit.putLong("$prefix$parentId", generation)
         }
-        edit.commit()
+        if (!edit.commit()) return false
+        val ids = if (parentId == null) DataStoreHelper.getAllResumeStateIds(account).orEmpty() else listOf(parentId)
+        ids.forEach { id ->
+            val resume = DataStoreHelper.getLastWatched(id, account) ?: return@forEach
+            if (resume.playbackGeneration < generation) {
+                DataStoreHelper.clearViewPos(account, resume.episodeId)
+            }
+        }
+        true
     }
 }

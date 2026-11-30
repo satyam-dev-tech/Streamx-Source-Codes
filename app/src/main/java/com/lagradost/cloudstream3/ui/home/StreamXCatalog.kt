@@ -6,6 +6,9 @@ import android.util.AtomicFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lagradost.cloudstream3.APIHolder.apis
+import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKey
+import com.lagradost.cloudstream3.utils.downloader.DownloadObjects
+import com.lagradost.cloudstream3.utils.DOWNLOAD_HEADER_CACHE
 import com.lagradost.cloudstream3.AnimeSearchResponse
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainActivity
@@ -99,6 +102,35 @@ internal class StreamXHomeViewModel(application: Application) : AndroidViewModel
     val selected = _selected.asStateFlow()
     private val _resume = MutableStateFlow<List<ResumeWatchingResult>>(emptyList())
     val resume = _resume.asStateFlow()
+    private val _watchHistory = MutableStateFlow<List<CatalogCard>>(emptyList())
+    val watchHistory = _watchHistory.asStateFlow()
+    private val historyLock = Mutex()
+
+    fun openWatchHistory() {
+        viewModelScope.launch { historyLock.withLock { loadWatchHistory() } }
+    }
+
+    private suspend fun loadWatchHistory() {
+        val account = DataStoreHelper.currentAccount
+        val items = withContext(Dispatchers.IO) {
+            ContinueWatchingVisibility.history(account).entries.sortedByDescending { it.value }.mapNotNull { (id, _) ->
+                val item = getKey<DownloadObjects.DownloadHeaderCached>(DOWNLOAD_HEADER_CACHE, id.toString())
+                    ?: getKey<DownloadObjects.DownloadHeaderCached>(
+                        com.lagradost.cloudstream3.utils.DOWNLOAD_HEADER_CACHE_BACKUP, id.toString(),
+                    ) ?: return@mapNotNull null
+                CatalogCard(item.name, item.url, item.apiName, item.type, item.poster, null, false, null, null)
+            }.distinctBy { it.apiName to it.url }
+        }
+        if (account == DataStoreHelper.currentAccount) _watchHistory.value = items
+    }
+
+    suspend fun clearWatchHistory(): Boolean = historyLock.withLock {
+        val account = DataStoreHelper.currentAccount
+        val cleared = withContext(Dispatchers.IO) { ContinueWatchingVisibility.clearHistory(account) }
+        if (cleared && account == DataStoreHelper.currentAccount) _watchHistory.value = emptyList()
+        cleared
+    }
+
     private val slots = Semaphore(3)
     private val detailsSlots = Semaphore(2)
     private val inFlightDetails = ConcurrentHashMap<Pair<MainAPI, String>, Deferred<LoadResponse?>>()

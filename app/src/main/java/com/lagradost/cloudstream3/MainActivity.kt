@@ -439,21 +439,16 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             }
 
 
+        private val focusBounds = Rect()
+        private val visibleFocusBounds = Rect()
+
         fun centerView(view: View?) {
-            if (view == null) return
-            try {
-                Log.v(TAG, "centerView: $view")
-                val r = Rect(0, 0, 0, 0)
-                view.getDrawingRect(r)
-                val x = r.centerX()
-                val y = r.centerY()
-                val dx = r.width() / 2 //screenWidth / 2
-                val dy = screenHeight / 2
-                val r2 = Rect(x - dx, y - dy, x + dx, y + dy)
-                view.requestRectangleOnScreen(r2, false)
-                // TvFocus.current =TvFocus.current.copy(y=y.toFloat())
-            } catch (_: Throwable) {
-            }
+            if (view == null || !view.isAttachedToWindow) return
+            view.getDrawingRect(focusBounds)
+            if (view.getLocalVisibleRect(visibleFocusBounds) && visibleFocusBounds.contains(focusBounds)) return
+            // Bring only the clipped target into view. Asking for a screen-height rectangle
+            // restarted an ancestor scroll animation on virtually every D-pad move.
+            view.requestRectangleOnScreen(focusBounds, true)
         }
     }
 

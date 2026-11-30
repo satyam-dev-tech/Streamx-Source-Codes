@@ -927,15 +927,33 @@
                                 android:layout_height="40dp"
 
                                 android:nextFocusLeft="@id/player_sources_btt"
-                                android:nextFocusRight="@id/player_compressor_btt"
+                                android:nextFocusRight="@id/player_audio_format_btt"
                                 android:text="@string/tracks"
                                 app:icon="@drawable/ic_baseline_equalizer_24" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/player_audio_format_btt"
+                                style="@style/VideoButton"
+                                android:nextFocusLeft="@id/player_tracks_btt"
+                                android:nextFocusRight="@id/player_boost_btt"
+                                android:nextFocusDown="@id/player_boost_btt"
+                                android:text="@string/streamx_audio_format"
+                                app:icon="@drawable/ic_baseline_equalizer_24" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/player_boost_btt"
+                                style="@style/VideoButton"
+                                android:nextFocusLeft="@id/player_audio_format_btt"
+                                android:nextFocusRight="@id/player_compressor_btt"
+                                android:nextFocusDown="@id/player_compressor_btt"
+                                android:text="@string/streamx_audio_boost"
+                                app:icon="@drawable/ic_compressor_24" />
 
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/player_compressor_btt"
                                 style="@style/VideoButton"
                                 android:layout_height="40dp"
-                                android:nextFocusLeft="@id/player_tracks_btt"
+                                android:nextFocusLeft="@id/player_boost_btt"
                                 android:nextFocusRight="@id/player_skip_op"
                                 android:text="@string/compressor"
                                 app:icon="@drawable/ic_compressor_24" />

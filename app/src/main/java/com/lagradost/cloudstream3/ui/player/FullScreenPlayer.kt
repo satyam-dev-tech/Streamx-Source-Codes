@@ -1549,6 +1549,57 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
                 showMirrorsDialogue()
             }
 
+            playerAudioFormatBtt.setOnClickListener {
+                val ctx = context ?: return@setOnClickListener
+                val engine = player as? CS3IPlayer ?: return@setOnClickListener
+                val options = engine.audioFormatOptions()
+                if (options.isEmpty()) {
+                    AlertDialog.Builder(ctx).setMessage(R.string.streamx_audio_no_tracks)
+                        .setPositiveButton(android.R.string.ok, null).show()
+                    return@setOnClickListener
+                }
+                val labels = options.map { option ->
+                    if (!option.group.isTrackSupported(option.index)) {
+                        ctx.getString(R.string.streamx_audio_unsupported, option.label)
+                    } else if (engine.supportsDirectOutput(option)) {
+                        ctx.getString(R.string.streamx_audio_direct, option.label)
+                    } else option.label
+                }.toTypedArray()
+                AlertDialog.Builder(ctx).setTitle(R.string.streamx_audio_format)
+                    .setSingleChoiceItems(labels, options.indexOfFirst { it.group.isTrackSelected(it.index) }) { dialog, index ->
+                        val option = options[index]
+                        if (option.group.isTrackSupported(option.index)) {
+                            engine.selectAudioFormat(option)
+                            dialog.dismiss()
+                        }
+                    }.setNegativeButton(android.R.string.cancel, null).show()
+            }
+
+            playerBoostBtt.setOnClickListener { button ->
+                val ctx = context ?: return@setOnClickListener
+                val engine = player as? CS3IPlayer ?: return@setOnClickListener
+                val processor = engine.compressor ?: return@setOnClickListener
+                if (processor.boostEnabled) {
+                    processor.boostEnabled = false
+                    button.isSelected = false
+                    button.contentDescription = ctx.getString(R.string.streamx_audio_boost)
+                } else if (!engine.canBoostVolume()) {
+                    AlertDialog.Builder(ctx).setMessage(R.string.streamx_audio_boost_unavailable)
+                        .setPositiveButton(android.R.string.ok, null).show()
+                } else {
+                    AlertDialog.Builder(ctx).setTitle(R.string.streamx_audio_boost)
+                        .setMessage(R.string.streamx_audio_boost_warning)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(android.R.string.ok) { _, _ ->
+                            if (engine.canBoostVolume()) {
+                                processor.boostEnabled = true
+                                button.isSelected = true
+                                button.contentDescription = ctx.getString(R.string.streamx_audio_boost_active)
+                            }
+                        }.show()
+                }
+            }
+
             playerTracksBtt.setOnClickListener {
                 showTracksDialogue()
             }
