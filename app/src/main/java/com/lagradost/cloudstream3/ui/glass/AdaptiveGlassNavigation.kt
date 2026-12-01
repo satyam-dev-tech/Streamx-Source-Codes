@@ -44,7 +44,7 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
     defStyleAttr: Int = MaterialR.attr.bottomNavigationStyle,
 ) : BottomNavigationView(context, attrs, defStyleAttr) {
     private val density = resources.displayMetrics.density
-    private val selection = LiquidSpring(attenuation = 21f, frequency = 12f)
+    private val selection = LiquidSpring(attenuation = 19f, frequency = 11.8f)
     private val searchSelection = LiquidSpring(attenuation = 21f, frequency = 11f)
     private val accessibility = context.getSystemService(AccessibilityManager::class.java)
     private val capsule = RectF()
@@ -283,6 +283,9 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
             searchSelection.velocity = 0f
         }
         if (next != tabs.lastIndex) mainSelectionTarget = next.toFloat()
+        // Cancel an already queued backdrop capture before navigation animation begins.
+        removeCallbacks(sampleFrame)
+        samplePending = false
         targetSelection = next.toFloat()
         for (index in tabs.indices) tabs[index].refreshStyle(menu.getItem(index))
         invalidateLens()
@@ -462,6 +465,9 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
                 val dx = abs(event.x - downX)
                 if (!draggingSelection && dx > touchSlop && dx > abs(event.y - downY)) {
                     draggingSelection = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    removeCallbacks(sampleFrame)
+                    samplePending = false
                     updateFrameRate(true)
                     MotionEvent.obtain(event).also { cancel ->
                         cancel.action = MotionEvent.ACTION_CANCEL
@@ -491,6 +497,7 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
                 trackingPointer = false
                 if (draggingSelection) {
                     draggingSelection = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
                     if (event.actionMasked == MotionEvent.ACTION_UP) {
                         val index = if (searchCircle.contains(event.x, event.y)) tabs.lastIndex
                         else selection.position.roundToInt().coerceIn(0, mainLastIndex)
