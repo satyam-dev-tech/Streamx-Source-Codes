@@ -49,6 +49,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -146,6 +148,7 @@ internal fun GlassToolbar(
     tint: State<Color>,
     pressedAction: Int?,
     drag: GlassToolbarDrag,
+    quality: GlassQuality,
     menuExpanded: Boolean,
     reduced: Boolean,
     content: @Composable RowScope.() -> Unit,
@@ -196,6 +199,9 @@ internal fun GlassToolbar(
             }
         }.drawWithCache {
             val outline = Path()
+            val resting = Path().apply {
+                addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(size.height / 2f)))
+            }
             val reflection = Brush.verticalGradient(
                 listOf(Color(0x40E4F1FF), Color.Transparent, Color(0x223F6181)),
             )
@@ -217,18 +223,25 @@ internal fun GlassToolbar(
                 val top = movement.y.coerceIn(-verticalLimit, 0f)
                 val bottom = size.height + movement.y.coerceIn(0f, verticalLimit)
                 val focus = (focalX + movement.x * .55f).coerceIn(left + radius, right - radius)
-                outline.reset()
-                outline.moveTo(left + radius, 0f)
-                outline.cubicTo(focus, 0f, focus - radius, top, focus, top)
-                outline.cubicTo(focus + radius, top, focus, 0f, right - radius, 0f)
-                outline.cubicTo(right - radius * .45f, 0f, right, radius * .45f, right, radius)
-                outline.cubicTo(right, radius * 1.55f, right - radius * .45f, size.height, right - radius, size.height)
-                outline.cubicTo(focus, size.height, focus + radius, bottom, focus, bottom)
-                outline.cubicTo(focus - radius, bottom, focus, size.height, left + radius, size.height)
-                outline.cubicTo(left + radius * .45f, size.height, left, radius * 1.55f, left, radius)
-                outline.cubicTo(left, radius * .45f, left + radius * .45f, 0f, left + radius, 0f)
-                outline.close()
-                clipPath(outline) {
+                val shape = if (movement == Offset.Zero) resting else {
+                    outline.reset()
+                    if (quality == GlassQuality.FLAGSHIP) {
+                        outline.moveTo(left + radius, 0f)
+                        outline.cubicTo(focus, 0f, focus - radius, top, focus, top)
+                        outline.cubicTo(focus + radius, top, focus, 0f, right - radius, 0f)
+                        outline.cubicTo(right - radius * .45f, 0f, right, radius * .45f, right, radius)
+                        outline.cubicTo(right, radius * 1.55f, right - radius * .45f, size.height, right - radius, size.height)
+                        outline.cubicTo(focus, size.height, focus + radius, bottom, focus, bottom)
+                        outline.cubicTo(focus - radius, bottom, focus, size.height, left + radius, size.height)
+                        outline.cubicTo(left + radius * .45f, size.height, left, radius * 1.55f, left, radius)
+                        outline.cubicTo(left, radius * .45f, left + radius * .45f, 0f, left + radius, 0f)
+                        outline.close()
+                    } else {
+                        outline.addRoundRect(RoundRect(left, top, right, bottom, CornerRadius(radius)))
+                    }
+                    outline
+                }
+                clipPath(shape) {
                     this@onDrawWithContent.drawContent()
                     val spill = Offset(-sideLimit, -verticalLimit)
                     val glassSize = androidx.compose.ui.geometry.Size(
@@ -237,7 +250,7 @@ internal fun GlassToolbar(
                     drawRect(tint.value.copy(alpha = if (optics == null) .87f else .57f), spill, glassSize)
                     drawRect(reflection, spill, glassSize)
                 }
-                drawPath(outline, Color(0x6CE4F1FF), style = edge)
+                drawPath(shape, Color(0x6CE4F1FF), style = edge)
             }
         }) {
             if (scene != null && optics != null) {

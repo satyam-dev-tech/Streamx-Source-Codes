@@ -9,6 +9,8 @@
     android:paddingTop="0dp">
 
     <androidx.constraintlayout.widget.ConstraintLayout
+        android:clipChildren="false"
+        android:clipToPadding="false"
         android:layout_width="match_parent"
         android:layout_height="match_parent">
 
@@ -30,30 +32,6 @@
             <include layout="@layout/rail_footer"/>
 
         </com.google.android.material.navigationrail.NavigationRailView>
-        <!-- android:layout_height="65dp"
-                              app:labelVisibilityMode="unlabeled"
-
-                  -->
-        <com.lagradost.cloudstream3.ui.glass.AdaptiveGlassNavigation
-            android:id="@+id/nav_view"
-            tools:viewBindingType="com.google.android.material.bottomnavigation.BottomNavigationView"
-            android:layout_height="@dimen/streamx_dock_height"
-            android:layout_width="0dp"
-            app:labelVisibilityMode="labeled"
-            app:itemTextAppearanceInactive="@style/StreamXNavLabel"
-            app:itemTextAppearanceActive="@style/StreamXNavLabel"
-            android:layout_marginStart="16dp"
-            android:layout_marginEnd="16dp"
-            android:layout_marginBottom="10dp"
-
-            app:itemIconTint="@color/streamx_nav_tint"
-            app:itemTextColor="@color/streamx_nav_tint"
-
-            app:layout_constraintBottom_toBottomOf="parent"
-            app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintEnd_toEndOf="parent"
-            app:menu="@menu/streamx_bottom_nav" />
-
         <androidx.fragment.app.FragmentContainerView
             android:id="@+id/nav_host_fragment"
             android:name="androidx.navigation.fragment.NavHostFragment"
@@ -86,6 +64,27 @@
                 app:customCastBackgroundColor="?attr/primaryGrayBackground"
                 tools:ignore="FragmentTagUsage" />
         </LinearLayout>
+
+        <com.lagradost.cloudstream3.ui.glass.AdaptiveGlassNavigation
+            android:id="@+id/nav_view"
+            tools:viewBindingType="com.google.android.material.bottomnavigation.BottomNavigationView"
+            android:layout_height="@dimen/streamx_dock_height"
+            android:layout_width="0dp"
+            app:labelVisibilityMode="labeled"
+            app:itemTextAppearanceInactive="@style/StreamXNavLabel"
+            app:itemTextAppearanceActive="@style/StreamXNavLabel"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="16dp"
+            android:layout_marginBottom="@dimen/streamx_dock_bottom_margin"
+
+            app:itemIconTint="@color/streamx_nav_tint"
+            app:itemTextColor="@color/streamx_nav_tint"
+
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:menu="@menu/streamx_bottom_nav" />
+
     </androidx.constraintlayout.widget.ConstraintLayout>
 
     <androidx.compose.ui.platform.ComposeView

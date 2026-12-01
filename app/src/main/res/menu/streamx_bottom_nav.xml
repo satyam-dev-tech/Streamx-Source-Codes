@@ -9,10 +9,6 @@
             android:icon="@drawable/streamx_discover_icon"
             android:title="@string/streamx_discover" />
         <item
-            android:id="@+id/navigation_search"
-            android:icon="@drawable/search_icon"
-            android:title="@string/title_search" />
-        <item
             android:id="@+id/navigation_library"
             android:icon="@drawable/library_icon_selector"
             android:title="@string/library" />
@@ -20,4 +16,8 @@
             android:id="@+id/navigation_settings"
             android:icon="@drawable/settings_icon_selector"
             android:title="@string/title_settings" />
+        <item
+            android:id="@+id/navigation_search"
+            android:icon="@drawable/search_icon"
+            android:title="@string/title_search" />
 </menu>

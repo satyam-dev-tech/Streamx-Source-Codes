@@ -50,6 +50,7 @@
     <string name="streamx_runtime_minutes">%1$d min</string>
     <string name="streamx_result_related">Related titles</string>
     <dimen name="streamx_dock_height">72dp</dimen>
+    <dimen name="streamx_dock_bottom_margin">1dp</dimen>
     <string name="streamx_startup_error">StreamX could not load its home screen.</string>
     <string name="streamx_startup_retry">Try again</string>
     <string name="streamx_result_sync">Tracking accounts</string>
@@ -86,4 +87,9 @@
     <string name="streamx_audio_boost_unavailable">Volume boost requires supported decoded PCM audio. It is unavailable for this track or audio output.</string>
     <string name="streamx_audio_boost_warning">Boost can make quiet audio much louder. Lower your device volume before enabling it.</string>
     <string name="streamx_audio_direct">%1$s (direct output supported)</string>
+    <string name="streamx_graphics_quality">Graphics Quality</string>
+    <string name="streamx_graphics_auto">Auto</string>
+    <string name="streamx_graphics_high">High</string>
+    <string name="streamx_graphics_balanced">Balanced</string>
+    <string name="streamx_graphics_performance">Performance</string>
 </resources>

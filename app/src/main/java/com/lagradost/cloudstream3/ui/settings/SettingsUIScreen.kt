@@ -8,6 +8,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -76,6 +85,37 @@ object SettingsUIScreen : SearchableSettings {
     }
 
     @Composable
+    private fun GraphicsQualitySetting() {
+        val context = LocalContext.current
+        var open by remember { mutableStateOf(false) }
+        var mode by remember { mutableStateOf(com.lagradost.cloudstream3.ui.glass.GraphicsQuality.preference(context)) }
+        val names = listOf(R.string.streamx_graphics_auto, R.string.streamx_graphics_high,
+            R.string.streamx_graphics_balanced, R.string.streamx_graphics_performance)
+        val title = stringResource(R.string.streamx_graphics_quality)
+        TextButton(onClick = { open = true }, modifier = Modifier.padding(horizontal = 8.dp)) {
+            Text("$title · ${stringResource(names[mode.ordinal])}")
+        }
+        if (open) AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text(title) },
+            text = {
+                Column {
+                    for (option in com.lagradost.cloudstream3.ui.glass.GraphicsPreference.entries) {
+                        TextButton(onClick = {
+                            mode = option
+                            com.lagradost.cloudstream3.ui.glass.GraphicsQuality.set(context, option)
+                            open = false
+                        }) { Text(stringResource(names[option.ordinal])) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { open = false }) { Text(stringResource(android.R.string.cancel)) }
+            },
+        )
+    }
+
+    @Composable
     override fun getPreferences(): List<Preference> {
         val settings = rememberAppSettings()
 
@@ -83,6 +123,10 @@ object SettingsUIScreen : SearchableSettings {
             Preference.PreferenceGroup(
                 title = stringResource(R.string.pref_category_looks),
                 preferenceItems = persistentListOf(
+                    Preference.PreferenceItem.CustomPreference(
+                        title = stringResource(R.string.streamx_graphics_quality),
+                        content = { GraphicsQualitySetting() },
+                    ),
                     Preference.PreferenceItem.ListPreference(
                         preference = settings.ui.primaryColor,
                         icon = painterResource(R.drawable.colors_24px),

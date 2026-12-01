@@ -584,7 +584,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             val floating = navigationVisible && navView is AdaptiveGlassNavigation && showsFloatingContent(destination.id)
             navView.isVisible = navigationVisible && !navigationImeVisible
             (navView as? AdaptiveGlassNavigation)?.setScreen(
-                destination.id, floating, navHostFragment.takeIf { floating },
+                destination.id, navHostFragment.takeIf { floating },
             )
             navHostFragment.apply {
                 val marginPx = resources.getDimensionPixelSize(R.dimen.nav_rail_view_width)
@@ -810,7 +810,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
 
         val builder = NavOptions.Builder().setLaunchSingleTop(true).setRestoreState(true)
         if (!com.lagradost.cloudstream3.ui.glass.GlassMotion.reduced(this)) {
-            if (destinationId == R.id.navigation_settings) {
+            if (destinationId == R.id.navigation_settings && binding?.navView !is AdaptiveGlassNavigation) {
                 builder.setEnterAnim(R.anim.streamx_nav_enter)
                     .setExitAnim(R.anim.streamx_nav_exit)
                     .setPopEnterAnim(R.anim.streamx_nav_pop_enter)
@@ -1363,26 +1363,29 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         }
 
         binding?.apply {
-            if (isLayout(PHONE)) {
+            if (navView is AdaptiveGlassNavigation) {
                 ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
                     val view = navView
                     val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
                     if (navigationImeVisible != imeVisible) {
                         navigationImeVisible = imeVisible
-                        if (imeVisible) (view as? AdaptiveGlassNavigation)?.expand()
                         view.isVisible = navigationVisible && !imeVisible
                     }
-                    val system = insets.getInsets(
-                        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                    val system = insets.getInsetsIgnoringVisibility(
+                        WindowInsetsCompat.Type.navigationBars() or
+                            WindowInsetsCompat.Type.displayCutout() or
+                            WindowInsetsCompat.Type.mandatorySystemGestures()
                     )
+                    val bottomInset = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) system.bottom else 0
                     view.updateLayoutParams<ViewGroup.MarginLayoutParams> {
                         val narrow = view.resources.configuration.screenWidthDp < 360
                         val side = if (narrow) 6.toPx else 12.toPx
                         val fontExtra = ((view.resources.configuration.fontScale - 1f).coerceIn(0f, 1f) * 22).toInt()
                         height = view.resources.getDimensionPixelSize(R.dimen.streamx_dock_height) + fontExtra.toPx
-                        bottomMargin = 8.toPx + system.bottom
-                        marginStart = side + system.left
-                        marginEnd = side + system.right
+                        bottomMargin = view.resources.getDimensionPixelSize(R.dimen.streamx_dock_bottom_margin) + bottomInset
+                        val rtl = view.layoutDirection == View.LAYOUT_DIRECTION_RTL
+                        marginStart = side + if (rtl) system.right else system.left
+                        marginEnd = side + if (rtl) system.left else system.right
                     }
                     insets
                 }

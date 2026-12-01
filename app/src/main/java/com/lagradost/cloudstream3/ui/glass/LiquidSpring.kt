@@ -5,15 +5,16 @@ import kotlin.math.exp
 import kotlin.math.sin
 
 // Closed-form underdamped oscillator. Its current velocity survives a new target.
-internal class LiquidSpring {
+internal class LiquidSpring(
+    private val attenuation: Float = 13f,
+    private val frequency: Float = 24f,
+) {
     var position = 0f
     var velocity = 0f
 
     fun step(target: Float, seconds: Float) {
         val t = seconds.coerceIn(0f, 0.05f)
         val displacement = position - target
-        val attenuation = 13f
-        val frequency = 24f
         val sineCoefficient = (velocity + attenuation * displacement) / frequency
         val wave = cos(frequency * t)
         val phase = sin(frequency * t)

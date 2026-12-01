@@ -17,11 +17,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -56,26 +56,42 @@ internal fun HomeAmbientLighting(
         drawLayer(scene)
     }
 
-    Box(Modifier.fillMaxSize().onGloballyPositioned { onOrigin(it.positionInRoot()) }.then(capture)) {
-        Box(Modifier.fillMaxSize().drawWithCache {
-            val glow = strength()
-            val primary = color.value
-            val accent = secondary.value
+    Box(Modifier.fillMaxSize()) {
+        // The toolbar samples lighting only. Artwork takes its own path to the screen.
+        Box(Modifier.fillMaxSize().onGloballyPositioned { if (scene != null) onOrigin(it.positionInRoot()) }
+            .then(capture).drawWithCache {
             val vertical = Brush.verticalGradient(
-                0f to lerp(background, primary, .38f * glow),
-                .42f to lerp(background, primary, .27f * glow),
-                .66f to lerp(background, accent, .16f * glow),
-                .86f to lerp(background, accent, .055f * glow),
-                1f to background,
+                0f to Color.White.copy(alpha = .38f),
+                .42f to Color.White.copy(alpha = .27f),
+                .75f to Color.White.copy(alpha = .09f),
+                1f to Color.Transparent,
             )
             val halo = Brush.radialGradient(
-                listOf(primary.copy(alpha = .22f * glow), accent.copy(alpha = .085f * glow), Color.Transparent),
+                listOf(Color.White.copy(alpha = .22f), Color.White.copy(alpha = .085f), Color.Transparent),
                 center = Offset(size.width * .51f, size.height * .30f),
                 radius = maxOf(size.width * .87f, size.height * .56f).coerceAtMost(size.height * .65f),
             )
+            var lastPrimary = Color.Unspecified
+            var lastAccent = Color.Unspecified
+            var primaryFilter: ColorFilter? = null
+            var accentFilter: ColorFilter? = null
             onDrawBehind {
-                drawRect(vertical)
-                drawRect(halo)
+                drawRect(background)
+                val glow = strength()
+                if (glow > .001f) {
+                    val primary = color.value
+                    val accent = secondary.value
+                    if (primary != lastPrimary) {
+                        lastPrimary = primary
+                        primaryFilter = ColorFilter.tint(primary, BlendMode.SrcIn)
+                    }
+                    if (accent != lastAccent) {
+                        lastAccent = accent
+                        accentFilter = ColorFilter.tint(accent, BlendMode.SrcIn)
+                    }
+                    drawRect(vertical, alpha = glow, colorFilter = primaryFilter)
+                    drawRect(halo, alpha = glow, colorFilter = accentFilter)
+                }
             }
         })
         Crossfade(artwork, Modifier.fillMaxSize(), if (reduced) snap() else tween(530), label = "ambient artwork") { request ->

@@ -21,7 +21,6 @@ import androidx.core.view.isVisible
 import androidx.fragment.app.activityViewModels
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.GridLayoutManager
-import com.lagradost.cloudstream3.ui.glass.observeAdaptiveNavigation
 import com.lagradost.cloudstream3.ui.glass.reserveAdaptiveDockSpace
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.activity.result.contract.ActivityResultContracts
@@ -254,7 +253,6 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
             searchAutofitResults.setRecycledViewPool(SearchAdapter.sharedPool)
             searchAutofitResults.adapter = adapter
             for (list in listOf(searchAutofitResults, searchMasterRecycler, searchHistoryRecycler, searchSuggestionsRecycler)) {
-                list.observeAdaptiveNavigation(R.id.navigation_search)
                 list.reserveAdaptiveDockSpace()
             }
             searchLoadingBar.alpha = 0f

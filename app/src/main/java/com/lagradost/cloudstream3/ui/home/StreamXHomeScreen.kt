@@ -72,6 +72,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.res.colorResource
 import com.lagradost.cloudstream3.ui.glass.GlassToolbar
+import com.lagradost.cloudstream3.ui.glass.GraphicsQuality
+import com.lagradost.cloudstream3.ui.glass.GlassQuality
 import com.lagradost.cloudstream3.ui.glass.GlassToolbarAction
 import com.lagradost.cloudstream3.ui.glass.GlassToolbarMenu
 import com.lagradost.cloudstream3.ui.glass.rememberGlassToolbarDrag
@@ -102,7 +104,6 @@ import com.lagradost.cloudstream3.ui.glass.GlassAction
 import com.lagradost.cloudstream3.ui.glass.GlassMotion
 import com.lagradost.cloudstream3.ui.glass.glassPill
 import com.lagradost.cloudstream3.ui.glass.streamXDockClearance
-import com.lagradost.cloudstream3.ui.glass.adaptiveNavigationScroll
 import com.lagradost.cloudstream3.ui.result.ResultViewModel2
 import com.lagradost.cloudstream3.ui.result.getId
 import com.lagradost.cloudstream3.utils.DataStoreHelper.getResultWatchState
@@ -194,10 +195,9 @@ internal fun StreamXHome(
         ambientColors.secondary, if (reducedMotion) snap() else tween(530), label = "poster ambient shadows",
     )
     val glassTint = remember { derivedStateOf { lerp(Color(0xFF202B39), topColor.value, .55f) } }
-    val lowMemory = remember(context) {
-        context.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true
-    }
-    val scene = if (Build.VERSION.SDK_INT >= 31 && carouselOnscreen && !lowMemory) {
+    val qualityRevision by GraphicsQuality.changes.collectAsStateWithLifecycle()
+    val quality = remember(context, qualityRevision) { GraphicsQuality.tier(context) }
+    val scene = if (Build.VERSION.SDK_INT >= 31 && carouselOnscreen && quality == GlassQuality.FLAGSHIP) {
         rememberGraphicsLayer()
     } else null
     val sceneOrigin = remember { mutableStateOf(Offset.Zero) }
@@ -212,13 +212,13 @@ internal fun StreamXHome(
 
     CompositionLocalProvider(LocalGlassTint provides lerp(Color(0xFF202B39), ambientColors.dominant, .55f)) {
     Box(Modifier.fillMaxSize().background(background)) {
-        HomeAmbientLighting(topColor, lowerColor, background, ambientArtwork, listState, reducedMotion, scene) {
+        HomeAmbientLighting(topColor, lowerColor, background, ambientArtwork.takeIf { carouselOnscreen && quality.sampleScale > 0f }, listState, reducedMotion, scene) {
             sceneOrigin.value = it
         }
         val safeBottom = streamXDockClearance()
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().then(adaptiveNavigationScroll(R.id.navigation_home) { listState.canScrollBackward }),
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = safeBottom + 16.dp),
         ) {
             item("featured") {
@@ -264,15 +264,27 @@ internal fun StreamXHome(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                stringResource(R.string.streamx_brand),
-                                modifier = Modifier.weight(1f).padding(end = 8.dp),
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                            )
+                            Row(
+                                Modifier.weight(1f).padding(end = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                androidx.compose.foundation.Image(
+                                    painterResource(R.drawable.streamx_mark),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(38.dp),
+                                )
+                                Text(
+                                    stringResource(R.string.streamx_brand),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                             Box {
-                                GlassToolbar(scene, sceneOrigin, glassTint, pressedToolbarAction, toolbarDrag, showOptions, reducedMotion) {
+                                GlassToolbar(scene, sceneOrigin, glassTint, pressedToolbarAction, toolbarDrag, quality, showOptions, reducedMotion) {
                                     GlassToolbarAction(stringResource(R.string.title_search), reducedMotion, 0, toolbarDrag, { updateToolbarPress(0, it) }, {
                                         searchExpanded = !searchExpanded
                                     }) {
