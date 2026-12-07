@@ -115,6 +115,7 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
         }
 
     private var isShowingEpisodeOverlay: Boolean = false
+    protected var nextEpisodePromptVisible = false
     private var previousPlayStatus: Boolean = false
 
     override fun fixLayout(view: View) = Unit
@@ -240,6 +241,8 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
     open fun showMirrorsDialogue() {
         throw NotImplementedError()
     }
+
+    protected open fun rememberSeriesAudio(language: String?) = Unit
 
     open fun showTracksDialogue() {
         throw NotImplementedError()
@@ -1079,7 +1082,7 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
     }
 
     override fun onAutoHideUI() {
-        if (player.getIsPlaying()) onClickChange()
+        if (player.getIsPlaying() && !isDialogOpen()) onClickChange()
     }
 
     protected fun hidePlayerUI() {
@@ -1230,7 +1233,7 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
             // play/pause. Only when the UI is hidden do we treat it as a play/pause toggle.
             KeyEvent.KEYCODE_DPAD_CENTER,
             KeyEvent.KEYCODE_ENTER -> {
-                if (isShowing || isDialogOpen()) {
+                if (isShowing || isDialogOpen() || nextEpisodePromptVisible) {
                     return null
                 }
                 // If UI is not shown make click instantly skip to next chapter even if locked
@@ -1244,7 +1247,7 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
 
             KeyEvent.KEYCODE_DPAD_DOWN,
             KeyEvent.KEYCODE_DPAD_UP -> {
-                if (isShowing || isShowingEpisodeOverlay) {
+                if (isShowing || isShowingEpisodeOverlay || nextEpisodePromptVisible) {
                     return null
                 }
                 onClickChange()
@@ -1569,10 +1572,18 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
                     .setSingleChoiceItems(labels, options.indexOfFirst { it.group.isTrackSelected(it.index) }) { dialog, index ->
                         val option = options[index]
                         if (option.group.isTrackSupported(option.index)) {
+                            rememberSeriesAudio(option.group.getTrackFormat(option.index).language)
                             engine.selectAudioFormat(option)
                             dialog.dismiss()
                         }
-                    }.setNegativeButton(android.R.string.cancel, null).show()
+                    }.setNegativeButton(android.R.string.cancel, null).create().also { dialog ->
+                        selectTrackDialog = dialog
+                        dialog.setOnDismissListener {
+                            selectTrackDialog = null
+                            if (isLayout(TV)) playerAudioFormatBtt.requestFocus()
+                        }
+                        dialog.show()
+                    }
             }
 
             playerBoostBtt.setOnClickListener { button ->

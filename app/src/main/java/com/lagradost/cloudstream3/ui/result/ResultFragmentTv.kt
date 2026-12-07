@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.ui.result
 
+import coil3.dispose
 import android.animation.Animator
 import android.annotation.SuppressLint
 import android.app.Dialog
@@ -72,8 +73,10 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
 ) {
 
     private lateinit var viewModel: ResultViewModel2
+    private var heroArtworkKey: Pair<String?, Map<String, String>?>? = null
 
     override fun onDestroyView() {
+        heroArtworkKey = null
         updateUIEvent -= ::updateUI
         activity?.detachBackPressedCallback(this@ResultFragmentTv.toString())
         super.onDestroyView()
@@ -899,18 +902,23 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
                             }
                         }
 
-                        val error = listOf(
-                            R.drawable.profile_bg_dark_blue,
-                            R.drawable.profile_bg_blue,
-                            R.drawable.profile_bg_orange,
-                            R.drawable.profile_bg_pink,
-                            R.drawable.profile_bg_purple,
-                            R.drawable.profile_bg_red,
-                            R.drawable.profile_bg_teal
-                        ).random()
-
-                        backgroundPoster.loadImage(d.posterBackgroundImage, headers = d.posterHeaders) {
-                            error { getImageFromDrawable(context ?: return@error null, error) }
+                        val artwork = d.posterBackgroundImage
+                        val artworkKey = artwork to d.posterHeaders
+                        if (heroArtworkKey != artworkKey) {
+                            heroArtworkKey = artworkKey
+                            val fallback = R.drawable.profile_bg_dark_blue
+                            if (artwork.isNullOrBlank()) {
+                                backgroundPoster.dispose()
+                                backgroundPoster.setImageResource(fallback)
+                            } else {
+                                val metrics = backgroundPoster.resources.displayMetrics
+                                val width = metrics.widthPixels.coerceIn(1, 1280)
+                                val height = (320 * metrics.density).toInt().coerceIn(1, 720)
+                                backgroundPoster.loadImage(artwork, headers = d.posterHeaders) {
+                                    size(width, height)
+                                    error { getImageFromDrawable(context ?: return@error null, fallback) }
+                                }
+                            }
                         }
 
                         bindLogo(

@@ -18,21 +18,21 @@ https://developer.android.com/design/ui/tv/samples/jet-fit
     style="@style/DarkFragment"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="?attr/primaryBlackBackground">
+    android:background="@android:color/black">
 
     <FrameLayout
         android:id="@+id/background_poster_holder"
         android:layout_width="match_parent"
-        android:layout_height="275dp"
+        android:layout_height="320dp"
         android:visibility="visible">
 
 
         <com.lagradost.cloudstream3.utils.PercentageCropImageView
             android:id="@+id/background_poster"
             android:layout_width="match_parent"
-            android:layout_height="275dp"
+            android:layout_height="320dp"
             android:layout_gravity="center"
-            android:alpha="0.8"
+            android:alpha="0.9"
             android:scaleType="matrix"
             app:cropYCenterOffsetPct="0.20"
             tools:src="@drawable/profile_bg_dark_blue" />
@@ -40,9 +40,9 @@ https://developer.android.com/design/ui/tv/samples/jet-fit
         <ImageView
             android:layout_marginBottom="-1dp"
             android:layout_width="match_parent"
-            android:layout_height="120dp"
+            android:layout_height="188dp"
             android:layout_gravity="bottom"
-            android:src="@drawable/background_shadow" />
+            android:src="@drawable/streamx_details_fade" />
 
         <ImageView
             android:id="@+id/background_poster_watermark_badge_holder"
@@ -178,7 +178,7 @@ https://developer.android.com/design/ui/tv/samples/jet-fit
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="225dp"
+                android:layout_marginTop="250dp"
                 android:orientation="vertical">
 
                 <TextView
@@ -189,7 +189,7 @@ https://developer.android.com/design/ui/tv/samples/jet-fit
                     android:gravity="center_vertical"
                     android:singleLine="true"
                     android:textColor="?attr/textColor"
-                    android:textSize="25sp"
+                    android:textSize="32sp"
                     android:textStyle="bold"
                     tools:text="The Perfect Run The Perfect Run" />
 

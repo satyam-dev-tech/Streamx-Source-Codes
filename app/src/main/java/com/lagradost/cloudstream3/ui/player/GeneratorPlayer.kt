@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.ui.player
 
+import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKey
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Dialog
@@ -201,9 +202,19 @@ class GeneratorPlayer : FullScreenPlayer() {
                 } ?: episode
             }
 
+    override fun rememberSeriesAudio(language: String?) {
+        if (!language.isNullOrBlank()) seriesTrackKey("audio")?.let { setKey(it, language) }
+    }
+
+    private fun seriesTrackKey(kind: String): String? {
+        val episode = currentMeta as? ResultEpisode ?: return null
+        if (episode.tvType == TvType.Movie) return null
+        return "streamx_tracks/${DataStoreHelper.currentAccount}/${episode.parentId}/$kind"
+    }
+
     private fun setSubtitles(subtitle: SubtitleData?, userInitiated: Boolean): Boolean {
         // If subtitle is changed and user initiated -> Save the language
-        if (subtitle != currentSelectedSubtitles && userInitiated) {
+        if (userInitiated) {
             val subtitleLanguageTagIETF = if (subtitle == null) {
                 "" // -> No Subtitles
             } else {
@@ -212,7 +223,7 @@ class GeneratorPlayer : FullScreenPlayer() {
 
             if (subtitleLanguageTagIETF != null) {
                 Log.i(TAG, "Set SUBTITLE_AUTO_SELECT_KEY to '$subtitleLanguageTagIETF'")
-                setKey(SUBTITLE_AUTO_SELECT_KEY, subtitleLanguageTagIETF)
+                setKey(seriesTrackKey("subtitles") ?: SUBTITLE_AUTO_SELECT_KEY, subtitleLanguageTagIETF)
                 preferredAutoSelectSubtitles = subtitleLanguageTagIETF
             }
         }
@@ -232,8 +243,10 @@ class GeneratorPlayer : FullScreenPlayer() {
             tracks.allVideoTracks.size > 1 || tracks.allAudioTracks.size > 1
         // Only set the preferred language if it is available.
         // Otherwise, it may give some users audio track init failed!
-        if (tracks.allAudioTracks.any { it.language == preferredAudioTrackLanguage }) {
-            player.setPreferredAudioTrack(preferredAudioTrackLanguage)
+        val preferred = seriesTrackKey("audio")?.let { getKey<String>(it) }
+            ?: preferredAudioTrackLanguage
+        if (preferred != tracks.currentAudioTrack?.language && tracks.allAudioTracks.any { it.language == preferred }) {
+            player.setPreferredAudioTrack(preferred)
         }
         updatePlayerInfo()
     }
@@ -250,11 +263,12 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     private fun getPos(): Long {
+        val episode = currentMeta as? ResultEpisode
+        if (episode != null && DataStoreHelper.getLastWatched(episode.parentId)?.let {
+                it.playNext && it.episodeId == episode.id
+            } == true) return 0L
         val durPos = getViewPos(viewModel.state.generatorState?.id) ?: return 0L
         if (durPos.duration == 0L) return 0L
-        if (durPos.position * 100L / durPos.duration > 95L) {
-            return 0L
-        }
         return durPos.position
     }
 
@@ -1551,6 +1565,7 @@ class GeneratorPlayer : FullScreenPlayer() {
 
                 binding.applyBtt.setOnClickListener {
                     val currentTrack = currentAudioTracks.getOrNull(audioIndexStart)
+                    rememberSeriesAudio(currentTrack?.language)
                     player.setPreferredAudioTrack(
                         currentTrack?.language,
                         currentTrack?.id,
@@ -1574,6 +1589,7 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     override fun playerError(exception: Throwable) {
+        hideNextEpisodePrompt()
         currentSelectedLink?.let { link ->
             viewModel.modifyState { this.addError(link) }
         }
@@ -1689,6 +1705,7 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     override fun nextEpisode() {
+        hideNextEpisodePrompt()
         if (viewModel.hasNextEpisode() == true) {
             isNextEpisode = true
             releasePlayer()
@@ -1726,6 +1743,13 @@ class GeneratorPlayer : FullScreenPlayer() {
         loadLink(nextLink.link, true)
     }
 
+    override fun onPause() {
+        val position = player.getPosition()
+        val duration = player.getDuration()
+        if (position != null && duration != null) playerPositionChanged(position, duration)
+        super.onPause()
+    }
+
     override fun onDestroy() {
         ResultFragment.updateUI()
         currentVerifyLink?.cancel()
@@ -1734,6 +1758,68 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     var maxEpisodeSet: Int? = null
     var hasRequestedStamps: Boolean = false
+    private var completedMediaId: Int? = null
+    private var promptedMediaId: Int? = null
+    private var nextEpisodePrompt: android.view.View? = null
+
+    private fun hideNextEpisodePrompt() {
+        nextEpisodePrompt?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+        nextEpisodePrompt = null
+        nextEpisodePromptVisible = false
+    }
+
+    private fun maybeShowNextEpisode(position: Long, duration: Long) {
+        val next = nextMeta as? ResultEpisode ?: return
+        val id = viewModel.state.generatorState?.id ?: return
+        if (position < duration * 9 / 10 || id == promptedMediaId || isDialogOpen()) return
+        val root = view as? androidx.constraintlayout.widget.ConstraintLayout ?: return
+        val ctx = root.context
+        promptedMediaId = id
+        val card = android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(12.toPx, 8.toPx, 12.toPx, 8.toPx)
+            setBackgroundResource(R.drawable.streamx_player_glass)
+        }
+        card.addView(android.widget.TextView(ctx).apply {
+            text = getString(R.string.streamx_continue_next,
+                "S${(next.season ?: 1).toString().padStart(2, '0')}E${next.episode.toString().padStart(2, '0')}")
+            setTextColor(android.graphics.Color.WHITE)
+        })
+        val actions = android.widget.LinearLayout(ctx)
+        val play = android.widget.Button(ctx).apply {
+            setText(R.string.streamx_player_play_next)
+            setOnClickListener { nextEpisode() }
+        }
+        actions.addView(play)
+        actions.addView(android.widget.Button(ctx).apply {
+            setText(R.string.dismiss)
+            setOnClickListener { hideNextEpisodePrompt() }
+        })
+        card.addView(actions)
+        val params = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams(-2, -2).apply {
+            endToEnd = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID
+            bottomToBottom = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID
+            marginEnd = 24.toPx
+            bottomMargin = 80.toPx
+        }
+        root.addView(card, params)
+        nextEpisodePrompt = card
+        nextEpisodePromptVisible = true
+        if (isLayout(TV)) play.requestFocus()
+    }
+
+    override fun playbackCompleted() {
+        val state = viewModel.state.generatorState ?: return
+        val id = state.id ?: return
+        val position = player.getPosition() ?: return
+        val duration = player.getDuration() ?: return
+        if (position <= 0L || duration <= 0L || completedMediaId == id) return
+        if ((currentMeta as? ResultEpisode)?.tvType?.let { it.isLiveStream() || it == TvType.NSFW } == true) return
+        completedMediaId = id
+        maybeShowNextEpisode(position, duration)
+        DataStoreHelper.setViewPosAndResume(id, position, duration, currentMeta, nextMeta, resumeGeneration, completed = true)
+    }
+
     override fun playerPositionChanged(position: Long, duration: Long) {
         // Don't save livestream data
         if ((currentMeta as? ResultEpisode)?.tvType?.isLiveStream() == true) return
@@ -1756,7 +1842,10 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
 
         val percentage = position * 100L / duration
+        maybeShowNextEpisode(position, duration)
 
+        if (completedMediaId != null && completedMediaId == viewModel.state.generatorState?.id) return
+        completedMediaId = null
         DataStoreHelper.setViewPosAndResume(
             viewModel.state.generatorState?.id,
             position,
@@ -1811,7 +1900,8 @@ class GeneratorPlayer : FullScreenPlayer() {
     private fun getAutoSelectSubtitle(
         subtitles: Set<SubtitleData>, settings: Boolean, downloads: Boolean
     ): SubtitleData? {
-        val langCode = preferredAutoSelectSubtitles ?: return null
+        val langCode = seriesTrackKey("subtitles")?.let { getKey<String>(it) }
+            ?: preferredAutoSelectSubtitles ?: return null
         if (downloads) {
             sortSubs(subtitles).firstOrNull {
                 it.origin == SubtitleOrigin.DOWNLOADED_FILE && it.matchesLanguageCode(
@@ -1827,7 +1917,8 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     private fun autoSelectFromSettings(): Boolean {
         // auto select subtitle based on settings
-        val langCode = preferredAutoSelectSubtitles
+        val langCode = seriesTrackKey("subtitles")?.let { getKey<String>(it) }
+            ?: preferredAutoSelectSubtitles
         val current = player.getCurrentPreferredSubtitle()
         Log.i(TAG, "autoSelectFromSettings = $current")
         context?.let { ctx ->
@@ -2225,6 +2316,8 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     @MainThread
     fun releasePlayer() {
+        hideNextEpisodePrompt()
+        promptedMediaId = null
         player.release()
         currentSelectedSubtitles = null
         currentSelectedLink = null

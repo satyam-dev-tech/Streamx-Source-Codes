@@ -117,6 +117,7 @@ class PlayerView @JvmOverloads constructor(
     /** Host-fragment-level callbacks invoked by [mainCallback]. */
     interface Callbacks {
         fun nextEpisode() {}
+        fun playbackCompleted() {}
         fun prevEpisode() {}
         fun playerPositionChanged(position: Long, duration: Long) {}
         fun playerStatusChanged() {}
@@ -840,15 +841,7 @@ class PlayerView @JvmOverloads constructor(
                 position = event.toMs,
                 duration = event.durationMs
             )
-            is VideoEndedEvent -> {
-                // Only play next episode if autoplay is on (default).
-                val ctx = context
-                if (PreferenceManager.getDefaultSharedPreferences(ctx)
-                        ?.getBoolean(ctx.getString(R.string.autoplay_next_key), true) == true
-                ) {
-                    player.handleEvent(CSPlayerEvent.NextEpisode, source = PlayerEventSource.Player)
-                }
-            }
+            is VideoEndedEvent -> callbacks?.playbackCompleted()
             is PauseEvent -> Unit
             is PlayEvent -> Unit
         }

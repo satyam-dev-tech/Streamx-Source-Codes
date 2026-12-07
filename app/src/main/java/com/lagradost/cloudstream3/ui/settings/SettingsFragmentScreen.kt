@@ -1,5 +1,10 @@
 package com.lagradost.cloudstream3.ui.settings
 
+import androidx.compose.runtime.rememberCoroutineScope
+import com.lagradost.cloudstream3.utils.ContinueWatchingVisibility
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.annotation.SuppressLint
 import android.os.Bundle
 import androidx.compose.animation.Crossfade
@@ -279,6 +284,7 @@ object SettingsFragmentScreen : Screen {
                             screens.forEach { settingsTab ->
                                 SettingsTab(settingsTab)
                             }
+                            ClearWatchHistory()
                             AboutStreamX()
                             BuildStamp()
                         }
@@ -435,6 +441,38 @@ object SettingsFragmentScreen : Screen {
                 SearchableSettings.highlightKey = null
                 activity?.navigate(settingsTab.navigation)
             })
+    }
+
+    @Composable
+    private fun ClearWatchHistory() {
+        val scope = rememberCoroutineScope()
+        var confirm by remember { mutableStateOf(false) }
+        var failed by remember { mutableStateOf(false) }
+        TextButton(onClick = { failed = false; confirm = true }) {
+            Text(stringResource(R.string.streamx_history_clear_action))
+        }
+        if (failed) Text(stringResource(R.string.streamx_history_clear_failed))
+        if (confirm) {
+            AlertDialog(
+                onDismissRequest = { confirm = false },
+                title = { Text(stringResource(R.string.streamx_history_clear_action)) },
+                text = { Text(stringResource(R.string.streamx_history_clear_confirm)) },
+                dismissButton = {
+                    TextButton(onClick = { confirm = false }) { Text(stringResource(android.R.string.cancel)) }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirm = false
+                        scope.launch {
+                            val account = DataStoreHelper.currentAccount
+                            failed = !withContext(Dispatchers.IO) {
+                                ContinueWatchingVisibility.clearHistory(account)
+                            }
+                        }
+                    }) { Text(stringResource(R.string.streamx_history_clear_action)) }
+                },
+            )
+        }
     }
 
     @Composable

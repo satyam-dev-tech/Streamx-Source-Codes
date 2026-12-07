@@ -34,6 +34,9 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import androidx.lifecycle.ViewModel
 import androidx.navigation.fragment.findNavController
 import coil3.compose.AsyncImage
@@ -86,10 +89,84 @@ internal data class DiscoverCatalogPage(
     val hasMore: Boolean,
 )
 
+internal class DiscoverFilterKey(
+    private val items: List<SearchResponse>,
+    private val types: Set<TvType>,
+    private val year: Int?,
+    private val rating: Int,
+) {
+    // Catalog pages publish immutable list snapshots. Cache by snapshot identity
+    // rather than hashing every poster on the UI thread when Discover is reopened.
+    override fun equals(other: Any?): Boolean = other is DiscoverFilterKey &&
+        items === other.items && types == other.types && year == other.year && rating == other.rating
+
+    override fun hashCode(): Int {
+        var hash = System.identityHashCode(items)
+        hash = 31 * hash + types.hashCode()
+        hash = 31 * hash + (year ?: 0)
+        return 31 * hash + rating
+    }
+}
+internal data class DiscoverFiltered(
+    val years: List<Int>, val items: List<SearchResponse>,
+)
+
 internal class DiscoverCatalogViewModel : ViewModel() {
-    val shelves = object : LruCache<Pair<MainAPI, Int>, DiscoverCatalogPage>(1_200) {
+    val filtered = LruCache<DiscoverFilterKey, DiscoverFiltered>(8)
+
+    private val shelves = object : LruCache<Pair<MainAPI, Int>, DiscoverCatalogPage>(1_200) {
         override fun sizeOf(key: Pair<MainAPI, Int>, value: DiscoverCatalogPage) = value.items.size + 1
     }
+    private var revision = PluginManager.providerRevision.value
+    private val requests = mutableMapOf<Triple<MainAPI, Int, Int>, Deferred<DiscoverCatalogPage?>>()
+
+    private fun synchronizeProviders() {
+        val current = PluginManager.providerRevision.value
+        if (current == revision) return
+        revision = current
+        requests.values.forEach { it.cancel() }
+        requests.clear()
+        shelves.evictAll()
+        filtered.evictAll()
+    }
+
+    fun cached(provider: MainAPI, category: Int): DiscoverCatalogPage? {
+        synchronizeProviders()
+        return shelves.get(provider to category)
+    }
+
+    suspend fun load(provider: MainAPI, category: Int, page: Int): DiscoverCatalogPage? {
+        synchronizeProviders()
+        val key = Triple(provider, category, page)
+        val cached = shelves.get(provider to category)
+        if (cached != null && cached.page >= page) return cached
+        val existing = requests[key]
+        val request = existing ?: viewModelScope.async {
+            val generation = revision
+            val result = withContext(Dispatchers.IO) {
+                val repository = APIRepository(provider)
+                if (page > 1) repository.waitForHomeDelay()
+                val response = repository.getMainPage(page, category)
+                if (response !is Resource.Success) return@withContext null
+                val sections = response.value.filterNotNull()
+                DiscoverCatalogPage(page,
+                    (cached?.items.orEmpty() + sections.flatMap { section ->
+                        section.items.flatMap { it.list }
+                    }).distinctBy { it.apiName to it.url },
+                    sections.any { it.hasNext })
+            }
+            if (generation == PluginManager.providerRevision.value && result != null) {
+                shelves.put(provider to category, result)
+            }
+            result
+        }.also { requests[key] = it }
+        try {
+            return request.await()
+        } finally {
+            if (request.isCompleted && requests[key] === request) requests.remove(key)
+        }
+    }
+
 }
 
 private val movies = setOf(TvType.Movie, TvType.AnimeMovie)
@@ -166,33 +243,24 @@ private fun Catalog(
         return
     }
     key(category) {
-        val cacheKey = provider to category
-        val cached = remember(cacheKey) { catalog.shelves.get(cacheKey) }
+        val revision by PluginManager.providerRevision.collectAsStateWithLifecycle()
+        val cacheKey = Triple(provider, category, revision)
+        val cached = remember(cacheKey) { catalog.cached(provider, category) }
         var page by remember(cacheKey) { mutableIntStateOf(cached?.page ?: 1) }
         var retry by remember(cacheKey) { mutableIntStateOf(0) }
         var results by remember(cacheKey) { mutableStateOf(cached?.items.orEmpty()) }
         var more by remember(cacheKey) { mutableStateOf(cached?.hasMore ?: false) }
         var loading by remember(cacheKey) { mutableStateOf(cached == null) }
         var error by remember(cacheKey) { mutableStateOf(false) }
-        LaunchedEffect(repository, category, page, retry) {
+        LaunchedEffect(cacheKey, page, retry) {
             if (cached?.page == page && retry == 0) return@LaunchedEffect
             loading = true
             error = false
-            val response = withContext(Dispatchers.IO) {
-                if (page > 1) repository.waitForHomeDelay()
-                repository.getMainPage(page, category)
-            }
-            when (response) {
-                is Resource.Success -> {
-                    val sections = response.value.filterNotNull()
-                    results = (results + sections.flatMap { section ->
-                        section.items.flatMap { it.list }
-                    }).distinctBy { it.apiName to it.url }
-                    more = sections.any { it.hasNext }
-                    catalog.shelves.put(cacheKey, DiscoverCatalogPage(page, results, more))
-                }
-                else -> error = true
-            }
+            val response = catalog.load(provider, category, page)
+            if (response != null) {
+                results = response.items
+                more = response.hasMore
+            } else error = true
             loading = false
         }
 
@@ -202,8 +270,26 @@ private fun Catalog(
             }
         }
         var year by rememberSaveable { mutableStateOf<Int?>(null) }
-        val matchingType = remember(results, types) { results.filter { it.type in types } }
-        val years = remember(matchingType) { matchingType.mapNotNull { it.releaseYear }.distinct().sortedDescending() }
+        val filterKey = remember(results, types, year, minRating) {
+            DiscoverFilterKey(results, types, year, minRating)
+        }
+        val cachedFilter = remember(filterKey) { catalog.filtered.get(filterKey) }
+        val projection by produceState(
+            cachedFilter ?: DiscoverFiltered(emptyList(), results),
+            filterKey,
+        ) {
+            value = cachedFilter ?: withContext(Dispatchers.Default) {
+                val matching = results.filter { it.type in types }
+                DiscoverFiltered(
+                    matching.mapNotNull { it.releaseYear }.distinct().sortedDescending(),
+                    matching.filter {
+                        (year == null || it.releaseYear == year) &&
+                            (minRating == 0 || (it.score?.toFloat() ?: 0f) >= minRating)
+                    },
+                )
+            }.also { catalog.filtered.put(filterKey, it) }
+        }
+        val years = projection.years
         if (years.isNotEmpty()) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
@@ -216,12 +302,7 @@ private fun Catalog(
                 }
             }
         }
-        val visible = remember(matchingType, year, minRating) {
-            matchingType.filter {
-                (year == null || it.releaseYear == year) &&
-                    (minRating == 0 || (it.score?.toFloat() ?: 0f) >= minRating)
-            }
-        }
+        val visible = projection.items
         val gridState = rememberLazyGridState()
         LazyVerticalGrid(
             state = gridState,

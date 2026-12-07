@@ -54,7 +54,9 @@ class ResumeItemAdapter(
     nextFocusDown = nextFocusDown,
     clickCallback = clickCallback
 ) {
-    // As there is no popup on TV we instead use the footer to clear
+    init { if (isLayout(TV)) isHorizontal = true }
+
+    // TV also exposes a footer to clear the row
     override val footers = if (isLayout(TV or EMULATOR)) 1 else 0
 
     override fun onCreateFooter(parent: ViewGroup): ViewHolderState<Boolean> {

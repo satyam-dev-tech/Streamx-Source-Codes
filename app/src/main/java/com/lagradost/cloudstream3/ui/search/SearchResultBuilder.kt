@@ -261,7 +261,9 @@ object SearchResultBuilder {
                 playImg?.visibility = View.VISIBLE
                 if (card.type?.isMovieType() == false && showEpisodeText) {
                     episodeText?.context?.getShortSeasonText(card.episode, card.season)?.let {text->
-                        episodeText.text = text
+                        episodeText.text = if (card.playNext) episodeText.context.getString(
+                            R.string.streamx_continue_next, text,
+                        ) else text
                         episodeText.isVisible = true
                     }
                 }

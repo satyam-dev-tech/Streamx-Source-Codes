@@ -1,5 +1,7 @@
 package com.lagradost.cloudstream3.ui.result
 
+import coil3.dispose
+import coil3.request.allowHardware
 import android.annotation.SuppressLint
 import android.app.Dialog
 import android.content.Intent
@@ -10,6 +12,11 @@ import android.transition.ChangeBounds
 import android.transition.ChangeImageTransform
 import android.transition.ChangeTransform
 import android.transition.TransitionSet
+import android.transition.TransitionManager
+import android.util.LruCache
+import androidx.core.view.doOnLayout
+import com.lagradost.cloudstream3.ui.glass.GlassMotion
+import com.lagradost.cloudstream3.ui.home.HomeChildItemAdapter
 import androidx.appcompat.widget.PopupMenu
 import androidx.lifecycle.lifecycleScope
 import coil3.toBitmap
@@ -157,7 +164,10 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
     ) {}
 
     override fun fixLayout(view: View) {
-        fixSystemBarsPadding(view)
+        fixSystemBarsPadding(view, padTop = false)
+        view.findViewById<View>(R.id.result_top_bar)?.let { toolbar ->
+            fixSystemBarsPadding(toolbar, padBottom = false)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -176,9 +186,15 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         addTransition(ChangeBounds())
         addTransition(ChangeTransform())
         addTransition(ChangeImageTransform())
-        duration = 330
+        duration = 280
         interpolator = DecelerateInterpolator()
     }
+
+    private var heroArtworkKey: Pair<String?, Map<String, String>?>? = null
+    private var paletteJob: kotlinx.coroutines.Job? = null
+    private val artworkTints = LruCache<String, Int>(24)
+    private var synopsisUrl: String? = null
+    private var synopsisExpanded = false
 
     var currentTrailers: List<Pair<ExtractorLink, String>> = emptyList()
     var currentTrailerIndex = 0
@@ -281,10 +297,16 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         context?.updateHasTrailers()
         if (!LoadResponse.isTrailersEnabled) return
         currentTrailers = trailers?.sortedBy { -it.first.quality } ?: emptyList()
+        resultBinding?.streamxTrailersSection?.isVisible = currentTrailers.any { (_, url) ->
+            url.startsWith("https://") || url.startsWith("http://")
+        }
         loadTrailer()
     }
 
     override fun onDestroyView() {
+        paletteJob?.cancel()
+        paletteJob = null
+        heroArtworkKey = null
         PanelsChildGestureRegionObserver.Provider.get().let { obs ->
             resultBinding?.resultCastItems?.let {
                 obs.unregister(it)
@@ -519,8 +541,26 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                 }
             }
 
+            val reduceHeroMotion = GlassMotion.reduced(binding.root.context)
             resultScroll.setOnScrollChangeListener(NestedScrollView.OnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+                if (!reduceHeroMotion) {
+                    resultPosterBackground.translationY = minOf(
+                        scrollY * .18f, resultPosterBackground.height * .12f,
+                    )
+                }
                 val dy = scrollY - oldScrollY
+                binding.resultTopBar.apply {
+                    val extent = height.toFloat()
+                    if (extent > 0f) {
+                        // Follow the scroll directly, so a reversal never waits for an animator.
+                        val hidden = if (scrollY <= 0) 0f else
+                            (-translationY + dy).coerceIn(0f, extent)
+                        translationY = -hidden
+                        alpha = if (reduceHeroMotion) 1f else 1f - hidden / extent
+                        val visibilityForScroll = if (hidden >= extent) View.INVISIBLE else View.VISIBLE
+                        if (visibility != visibilityForScroll) visibility = visibilityForScroll
+                    }
+                }
                 if (dy > 0) { //check for scroll down
                     binding.resultBookmarkFab.shrink()
                 } else if (dy < -5) {
@@ -542,6 +582,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             resultBack.setOnClickListener {
                 activity?.popCurrentPage()
             }
+            streamxToolbarShare.setOnClickListener { resultShare.performClick() }
             streamxResultMenu.setOnClickListener { anchor ->
                 PopupMenu(anchor.context, anchor).apply {
                     fun addAction(label: Int, action: View) {
@@ -549,6 +590,11 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                         menu.add(label).setOnMenuItemClickListener { action.performClick() }
                     }
 
+                    if (mediaRouteButton.isVisible && mediaRouteButton.isEnabled) {
+                        menu.add(R.string.player_settings_select_cast_device).setOnMenuItemClickListener {
+                            mediaRouteButton.performClick()
+                        }
+                    }
                     addAction(R.string.result_share, resultShare)
                     addAction(R.string.result_open_in_browser, resultOpenInBrowser)
                     val subscriptionLabel = if (viewModel.subscribeStatus.value == true) {
@@ -666,6 +712,18 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                 currentTrailers.getOrNull(currentTrailerIndex)?.let { (_, ogTrailerLink) ->
                     context?.openBrowser(ogTrailerLink)
                 }
+            }
+        }
+
+        resultBinding?.apply {
+            streamxRelatedRow.adapter = HomeChildItemAdapter(R.id.streamx_related_row) { callback ->
+                SearchHelper.handleSearchClickCallback(callback)
+            }
+            streamxOpenTrailer.setOnClickListener {
+                val url = currentTrailers.asSequence().map { it.second }.firstOrNull {
+                    it.startsWith("https://") || it.startsWith("http://")
+                }
+                if (url != null) context?.openBrowser(url)
             }
         }
 
@@ -919,7 +977,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     resultCastText.setText(d.actorsText)
                     resultNextAiring.setText(d.nextAiringEpisode)
                     resultNextAiringTime.setText(d.nextAiringDate)
-                    resultPoster.loadImage(d.posterImage, headers = d.posterHeaders) {
+                    if ((resultPoster.parent as? View)?.isVisible == true) resultPoster.loadImage(d.posterImage, headers = d.posterHeaders) {
                         error {
                             getImageFromDrawable(
                                 context ?: return@error null,
@@ -927,34 +985,43 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                             )
                         }
                     }
-                    resultPosterBackground.loadImage(
-                        d.posterBackgroundImage,
-                        headers = d.posterHeaders
-                    ) {
-                        val owner = viewLifecycleOwner
-                        listener(onSuccess = { _, result ->
+                    val artwork = d.posterBackgroundImage
+                    val artworkKey = artwork to d.posterHeaders
+                    if (artworkKey != heroArtworkKey) {
+                        heroArtworkKey = artworkKey
+                        paletteJob?.cancel()
+                        streamxResultAmbient.setBackgroundResource(R.drawable.streamx_details_fade)
+                        if (artwork.isNullOrBlank()) {
+                            resultPosterBackground.dispose()
+                            resultPosterBackground.setImageResource(R.drawable.default_cover)
                             if (resultPosterBackground.transitionName != null) startPostponedEnterTransition()
-                            owner.lifecycleScope.launch {
-                                val tint = withContext(Dispatchers.Default) {
-                                    runCatching {
-                                        val bitmap = result.image.toBitmap()
-                                        Palette.from(bitmap).resizeBitmapArea(10_000)
-                                            .generate().getDarkMutedColor(0xFF1A212B.toInt())
-                                    }.getOrDefault(0xFF1A212B.toInt())
+                        } else {
+                            resultPosterBackground.loadImage(artwork, headers = d.posterHeaders) {
+                                if (artworkTints.get(artwork) == null) allowHardware(false)
+                                val owner = viewLifecycleOwner
+                                listener(onSuccess = { _, result ->
+                                    if (resultPosterBackground.transitionName != null) startPostponedEnterTransition()
+                                    paletteJob = owner.lifecycleScope.launch {
+                                        val tint = artworkTints.get(artwork) ?: withContext(Dispatchers.Default) {
+                                            runCatching {
+                                                Palette.from(result.image.toBitmap(120, 72)).resizeBitmapArea(8_640)
+                                                    .generate().getDarkMutedColor(0xFF1A212B.toInt())
+                                            }.getOrDefault(0xFF1A212B.toInt())
+                                        }.also { artworkTints.put(artwork, it) }
+                                        if (artworkKey == heroArtworkKey) {
+                                            streamxResultAmbient.background = GradientDrawable(
+                                                GradientDrawable.Orientation.TOP_BOTTOM,
+                                                intArrayOf(0, ColorUtils.setAlphaComponent(tint, 160), 0xFF000000.toInt()),
+                                            )
+                                        }
+                                    }
+                                }, onError = { _, _ ->
+                                    if (resultPosterBackground.transitionName != null) startPostponedEnterTransition()
+                                })
+                                error {
+                                    getImageFromDrawable(context ?: return@error null, R.drawable.default_cover)
                                 }
-                                streamxResultAmbient.background = GradientDrawable(
-                                    GradientDrawable.Orientation.TOP_BOTTOM,
-                                    intArrayOf(0x00000000, ColorUtils.setAlphaComponent(tint, 146), 0xE7090B0E.toInt()),
-                                )
                             }
-                        }, onError = { _, _ ->
-                            if (resultPosterBackground.transitionName != null) startPostponedEnterTransition()
-                        })
-                        error {
-                            getImageFromDrawable(
-                                context ?: return@error null,
-                                R.drawable.default_cover
-                            )
                         }
                     }
 
@@ -965,15 +1032,28 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                         logoView = backgroundPosterWatermarkBadge
                     )
 
-                    var isExpanded = false
-                    resultDescription.apply {
-                        setTextHtml(d.plotText)
-                        setOnClickListener {
-                            isExpanded = !isExpanded
-                            maxLines = if (isExpanded) {
-                                Integer.MAX_VALUE
-                            } else 10
+                    if (synopsisUrl != d.url) {
+                        synopsisUrl = d.url
+                        synopsisExpanded = false
+                    }
+                    resultDescription.setTextHtml(d.plotText)
+                    resultDescription.maxLines = if (synopsisExpanded) Int.MAX_VALUE else 4
+                    streamxSynopsisToggle.setText(if (synopsisExpanded) R.string.streamx_read_less else R.string.streamx_read_more)
+                    resultDescription.doOnLayout { view ->
+                        if (resultBinding?.resultDescription === view) {
+                            val text = resultDescription.layout
+                            streamxSynopsisToggle.isVisible = synopsisExpanded ||
+                                (text != null && text.lineCount > 0 && text.getEllipsisCount(text.lineCount - 1) > 0)
                         }
+                    }
+                    streamxSynopsisToggle.setOnClickListener {
+                        val group = resultDescription.parent as? ViewGroup
+                        if (group != null && !GlassMotion.reduced(group.context)) {
+                            TransitionManager.beginDelayedTransition(group, ChangeBounds().setDuration(200))
+                        }
+                        synopsisExpanded = !synopsisExpanded
+                        resultDescription.maxLines = if (synopsisExpanded) Int.MAX_VALUE else 4
+                        streamxSynopsisToggle.setText(if (synopsisExpanded) R.string.streamx_read_less else R.string.streamx_read_more)
                     }
 
                     populateChips(resultTag, d.tags)
@@ -988,6 +1068,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                         true
                     )
 
+                    streamxCastHeading.isVisible = showCast && !d.actors.isNullOrEmpty()
                     resultCastItems.isGone = !showCast || d.actors.isNullOrEmpty()
                     (resultCastItems.adapter as? ActorAdaptor)?.submitList(if (showCast) d.actors else emptyList())
 
@@ -1438,15 +1519,19 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
     }
 
     private fun setRecommendations(rec: List<SearchResponse>?, validApiName: String?) {
-        val isInvalid = rec.isNullOrEmpty()
+        val unique = rec.orEmpty().distinctBy { it.apiName to it.url }
+        resultBinding?.apply {
+            streamxRelatedHeading.isVisible = unique.isNotEmpty()
+            streamxRelatedRow.isVisible = unique.isNotEmpty()
+            (streamxRelatedRow.adapter as? HomeChildItemAdapter)?.submitList(unique.take(24))
+        }
+        val isInvalid = unique.isEmpty()
         val matchAgainst = validApiName ?: rec?.firstOrNull()?.apiName
 
         recommendationBinding?.apply {
             root.isGone = isInvalid
             root.post {
-                rec?.let { list ->
-                    (resultRecommendationsList.adapter as? SearchAdapter)?.submitList(list.filter { it.apiName == matchAgainst })
-                }
+                (resultRecommendationsList.adapter as? SearchAdapter)?.submitList(unique.filter { it.apiName == matchAgainst })
             }
         }
 

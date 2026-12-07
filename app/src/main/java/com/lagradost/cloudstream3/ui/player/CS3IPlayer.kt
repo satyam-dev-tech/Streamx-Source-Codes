@@ -1688,14 +1688,13 @@ class CS3IPlayer : IPlayer {
                     }
 
 
+                    if (playbackState == Player.STATE_ENDED && exoPlayer?.playerError == null) {
+                        event(VideoEndedEvent())
+                    }
                     if (playWhenReady) {
                         when (playbackState) {
                             Player.STATE_READY -> {
 
-                            }
-
-                            Player.STATE_ENDED -> {
-                                event(VideoEndedEvent())
                             }
 
                             Player.STATE_BUFFERING -> {
@@ -1776,6 +1775,8 @@ class CS3IPlayer : IPlayer {
                     if (isPlaying) {
                         event(RequestAudioFocusEvent())
                         onRenderFirst()
+                    } else if (exoPlayer?.playbackState == Player.STATE_READY) {
+                        updatedTime()
                     }
                 }
 
@@ -1784,21 +1785,6 @@ class CS3IPlayer : IPlayer {
                     when (playbackState) {
                         Player.STATE_READY -> {
 
-                        }
-
-                        Player.STATE_ENDED -> {
-                            // Only play next episode if autoplay is on (default)
-                            if (PreferenceManager.getDefaultSharedPreferences(context)
-                                    ?.getBoolean(
-                                        context.getString(R.string.autoplay_next_key),
-                                        true
-                                    ) == true
-                            ) {
-                                handleEvent(
-                                    CSPlayerEvent.NextEpisode,
-                                    source = PlayerEventSource.Player
-                                )
-                            }
                         }
 
                         Player.STATE_BUFFERING -> {

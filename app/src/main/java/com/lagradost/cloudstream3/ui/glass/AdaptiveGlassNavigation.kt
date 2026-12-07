@@ -1,172 +1,224 @@
 package com.lagradost.cloudstream3.ui.glass
 
-import android.animation.ValueAnimator
-import androidx.compose.foundation.Canvas as ComposeCanvas
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.platform.ComposeView
-import androidx.core.graphics.ColorUtils
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
-import android.graphics.drawable.Drawable
+import android.graphics.ComposeShader
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.Shader
+import android.graphics.RuntimeShader
 import android.os.Build
+import androidx.annotation.RequiresApi
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
+import android.graphics.Shader
+import android.graphics.drawable.Drawable
 import android.util.AttributeSet
+import android.view.View
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.view.accessibility.AccessibilityManager
+import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
-import android.view.Choreographer
-import com.lagradost.cloudstream3.CloudStreamApp.Companion.getActivity
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
-import android.view.MotionEvent
-import android.view.View
-import android.view.ViewGroup
-import android.view.accessibility.AccessibilityManager
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.R as MaterialR
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Fixed native hit targets with a Compose lens drawn over the tab foreground. */
+/** Fixed native hit targets with one draw pass for the lens and its foreground icons. */
 class AdaptiveGlassNavigation @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
     defStyleAttr: Int = MaterialR.attr.bottomNavigationStyle,
 ) : BottomNavigationView(context, attrs, defStyleAttr) {
     private val density = resources.displayMetrics.density
-    private val selection = LiquidSpring(attenuation = 19f, frequency = 11.8f)
-    private val searchSelection = LiquidSpring(attenuation = 21f, frequency = 11f)
-    private val accessibility = context.getSystemService(AccessibilityManager::class.java)
     private val capsule = RectF()
-    private val searchCircle = RectF()
-    private val sampleBounds = RectF()
-    private val searchClip = Path()
-    private val mainLastIndex get() = tabs.lastIndex - 1
-    private val lens = RectF()
+    private val lastSlot get() = tabs.lastIndex
     private val clip = Path()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glassMatrix = Matrix()
-    private val lensMatrix = Matrix()
     private val glassLight = LinearGradient(0f, 0f, 0f, 1f,
         intArrayOf(0x2BFFFFFF, 0x08101010, 0x28151515), floatArrayOf(0f, .46f, 1f), Shader.TileMode.CLAMP)
-    private val lensLight = LinearGradient(0f, 0f, 0f, 1f,
-        intArrayOf(0x36FFFFFF, 0x09FFFFFF, 0x22C2ACFF), floatArrayOf(0f, .42f, 1f), Shader.TileMode.CLAMP)
-    private val frame = Choreographer.FrameCallback(::animate)
-    private val touchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop
-    private var trackingPointer = false
-    private var draggingSelection = false
-    private var downX = 0f
-    private var downY = 0f
-    private var previousX = 0f
-    private var previousEventTime = 0L
-    private var highFrameRate = false
-    private var framePending = false
-    private var lastFrame = 0L
-    private var targetSelection = Float.NaN
-    private var mainSelectionTarget = 0f
-    private var activeScreen = View.NO_ID
-    private val tabs = ArrayList<TabView>(5)
-    private var reducedMotion = false
-    private var backdrop: View? = null
-    private var opticalGlass: OpticalBackdrop? = null
-    private var quality = GraphicsQuality.tier(context)
-    private var automaticQuality = GraphicsQuality.preference(context) == GraphicsPreference.AUTO
-    private var qualityScope: CoroutineScope? = null
-    private var frameMonitor: AutoCloseable? = null
-    private var samplePending = false
-    private val sampleFrame = Runnable {
-        samplePending = false
-        if (!isShown || framePending || quality.sampleScale <= 0f || opticalUnavailable || draggingSelection) return@Runnable
-        val source = backdrop ?: return@Runnable
-        if (Build.VERSION.SDK_INT >= 31) {
-            val optical = opticalGlass ?: runCatching { OpticalBackdrop(context, quality) }
-                .onFailure { opticalUnavailable = true }.getOrNull()?.also { opticalGlass = it }
-            if (optical?.sample(source, this, sampleBounds) == true) invalidateGlass()
+    private var selectedIndex by mutableIntStateOf(-1)
+    private var lensTarget by mutableIntStateOf(-1)
+    private var lensGeometry by mutableStateOf(LensGeometry(0f, 0f, 0f, 0f))
+    private val position = Animatable(0f)
+    private var dragging by mutableStateOf(false)
+    private var lensPressed by mutableStateOf(false)
+    private var touchEpoch by mutableIntStateOf(0)
+    private var landedEpoch by mutableIntStateOf(-1)
+    private var pendingLandingEpoch = -1
+    private var playedLandingEpoch = -1
+    private val landingShape = Animatable(0f)
+    private var iconRevision by mutableIntStateOf(0)
+    private val lensBounds = RectF()
+    private var lensRadius = 0f
+    private val lensPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val lensRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = .6f * density
+        color = 0x23FFFFFF
+    }
+    private val rippleMatrix = Matrix()
+    private val rippleGradient = LinearGradient(
+        0f, 0f, 1f, 0f,
+        intArrayOf(0xE332DAFF.toInt(), 0xF06F8DFF.toInt(), 0xEDA378FF.toInt(), 0xF5FFBF53.toInt(), 0xE9FF81B4.toInt()),
+        floatArrayOf(0f, .22f, .43f, .68f, 1f), Shader.TileMode.CLAMP,
+    )
+    private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private var prism: DockPrism? = null
+    private var prismInitialized = false
+    private val warmPrism = android.os.MessageQueue.IdleHandler {
+        // A tap before the queue is idle uses the cached gradient. Never compile onDraw.
+        if (Build.VERSION.SDK_INT >= 33 && isAttachedToWindow && !prismInitialized) {
+            prismInitialized = true
+            prism = runCatching { DockPrism() }.getOrNull()
+        }
+        false
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (Build.VERSION.SDK_INT >= 33 && !prismInitialized) {
+            android.os.Looper.myQueue().addIdleHandler(warmPrism)
         }
     }
+
+    override fun onDetachedFromWindow() {
+        android.os.Looper.myQueue().removeIdleHandler(warmPrism)
+        super.onDetachedFromWindow()
+    }
+    private var dragPosition by mutableFloatStateOf(Float.NaN)
+    private var settleRevision by mutableIntStateOf(0)
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var dragCandidate = false
+    private var downX = 0f
+    private var downY = 0f
+    private var fingerOffset = 0f
+    private val tabs = ArrayList<TabView>(5)
     private val glassLayer = object : View(context) {
         override fun onDraw(canvas: Canvas) = drawGlass(canvas)
     }
-    private var lensOptics: DockLensOptics? = null
-    private var lensOpticsUnavailable = false
-    private var lensSourceDirty = true
-    private val lensFrame = mutableIntStateOf(0)
     private val selectionLayer = ComposeView(context).apply {
         isFocusable = false
         isClickable = false
         setContent {
-            ComposeCanvas(Modifier.fillMaxSize()) {
-                lensFrame.intValue
-                drawLensLayer(drawContext.canvas.nativeCanvas)
-            }
-        }
-    }
-
-    private fun invalidateLens() {
-        lensFrame.intValue++
-    }
-
-    private fun invalidateGlass() {
-        lensSourceDirty = true
-        glassLayer.invalidate()
-        invalidateLens()
-    }
-
-    private fun drawLensLayer(canvas: Canvas) {
-        if (capsule.isEmpty) return
-        val searchProgress = searchSelection.position.coerceIn(0f, 1f)
-        val mainOpacity = if (draggingSelection) 1f else 1f - searchProgress
-        val stretch = updateLens(mainOpacity)
-        drawLens(canvas, capsule, clip, stretch, mainOpacity, refract = true)
-        if (searchProgress > 0f && !searchCircle.isEmpty) {
-            val radius = searchCircle.width() * (.33f + .06f * searchProgress)
-            lens.set(searchCircle.centerX() - radius, searchCircle.centerY() - radius,
-                searchCircle.centerX() + radius, searchCircle.centerY() + radius)
-            drawLens(canvas, searchCircle, searchClip, 0f, searchProgress, refract = false)
-        }
-    }
-
-    private fun drawLens(
-        canvas: Canvas, bounds: RectF, shape: Path, stretch: Float, opacity: Float, refract: Boolean,
-    ) {
-        if (lens.isEmpty || opacity <= 0f) return
-        val save = canvas.save()
-        canvas.clipPath(shape)
-        if (refract && Build.VERSION.SDK_INT >= 33 && quality == GlassQuality.FLAGSHIP &&
-            canvas.isHardwareAccelerated && !lensOpticsUnavailable
-        ) {
-            runCatching {
-                val optics = lensOptics ?: DockLensOptics().also { lensOptics = it }
-                if (lensSourceDirty) {
-                    optics.record(width, height, ::drawGlass)
-                    lensSourceDirty = false
+            val target = lensTarget
+            val reducedMotion = GlassMotion.reduced(context)
+            val lift = animateFloatAsState(if (lensPressed && !reducedMotion) 1f else 0f,
+                spring(dampingRatio = 1f, stiffness = 650f), label = "dock press")
+            LaunchedEffect(landedEpoch, touchEpoch, target, reducedMotion) {
+                if (reducedMotion) {
+                    landingShape.snapTo(0f)
+                } else if (landedEpoch == touchEpoch && landedEpoch != playedLandingEpoch &&
+                    target >= 0 && selectedIndex == target) {
+                    playedLandingEpoch = landedEpoch
+                    landingShape.animateTo(0f, keyframes {
+                        durationMillis = 210
+                        0.075f at 52
+                        -0.028f at 116
+                        0f at 210
+                    })
+                } else if (landingShape.value != 0f) {
+                    landingShape.animateTo(0f, tween(75))
                 }
-                optics.draw(canvas, bounds, lens, selection.velocity, opacity)
-            }.onFailure { lensOpticsUnavailable = true }
+            }
+            LaunchedEffect(target, dragging, settleRevision) {
+                if (dragging) {
+                    position.stop()
+                    return@LaunchedEffect
+                }
+                // Keep the release position on screen until the animation owns it.
+                if (!dragPosition.isNaN()) {
+                    position.snapTo(dragPosition)
+                    dragPosition = Float.NaN
+                }
+                if (target < 0) return@LaunchedEffect
+                val landing = pendingLandingEpoch
+                pendingLandingEpoch = -1
+                if (reducedMotion) position.snapTo(target.toFloat())
+                else {
+                    position.animateTo(target.toFloat(), spring(dampingRatio = 1f, stiffness = 500f))
+                    if (landing >= 0 && landing == touchEpoch && selectedIndex == target) landedEpoch = landing
+                }
+            }
+            val geometry = lensGeometry
+            val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            Box(Modifier.fillMaxSize().drawWithCache {
+                onDrawBehind {
+                    iconRevision
+                    val showLens = target >= 0 && selectedIndex in 0..lastSlot && geometry.width > 0f
+                    val moving = showLens && !reducedMotion && (dragging || position.isRunning || !dragPosition.isNaN())
+                    drawIntoCanvas { composeCanvas ->
+                        val canvas = composeCanvas.nativeCanvas
+                        if (showLens) {
+                            val rendered = renderedPosition()
+                            val visualIndex = if (rtl) lastSlot - rendered else rendered
+                            val centerX = geometry.left + geometry.stride * (visualIndex + .5f)
+                            val press = lift.value
+                            val squash = landingShape.value
+                            val halfWidth = geometry.width * (stretch(reducedMotion, press) + squash) / 2f
+                            val halfHeight = geometry.height * (1f + press * .06f - squash) / 2f
+                            val centerY = geometry.top + geometry.height / 2f - press * density
+                            lensBounds.set(centerX - halfWidth, centerY - halfHeight, centerX + halfWidth, centerY + halfHeight)
+                            lensRadius = minOf(halfWidth, halfHeight)
+                            lensPaint.color = Color.argb(18 + (press * 20f).roundToInt(), 255, 255, 255)
+                            val rimSave = canvas.save()
+                            canvas.clipPath(clip)
+                            canvas.drawRoundRect(lensBounds, lensRadius, lensRadius, lensPaint)
+                            canvas.drawRoundRect(lensBounds, lensRadius, lensRadius, lensRim)
+                            canvas.restoreToCount(rimSave)
+                            if (moving) {
+                                rippleMatrix.setScale(lensBounds.width(), 1f)
+                                rippleMatrix.postTranslate(lensBounds.left, 0f)
+                                rippleGradient.setLocalMatrix(rippleMatrix)
+                            }
+                        }
+                        for (index in 0..lastSlot) tabs[index].drawDockIcon(canvas, moving)
+                    }
+                }
+            })
         }
-        drawSelection(canvas, stretch, opacity)
-        canvas.restoreToCount(save)
     }
 
-    private var opticalUnavailable = false
-    private var tint = 0xFF202B39.toInt()
-    private var tintFrom = tint
-    private var tintTarget = tint
-    private var tintStart = 0L
+    private data class LensGeometry(
+        val left: Float, val top: Float, val width: Float, val height: Float, val stride: Float = 0f,
+    )
+
+    private fun stretch(reducedMotion: Boolean, press: Float): Float {
+        if (reducedMotion) return 1f
+        val travel = if (dragging) .12f else (kotlin.math.abs(position.velocity) * .012f).coerceAtMost(.20f)
+        return 1f + press * .06f + travel
+    }
 
     init {
         background = null
-        elevation = 4 * density
+        elevation = 0f
         setItemActiveIndicatorEnabled(false)
         setItemHorizontalTranslationEnabled(false)
         itemRippleColor = null
@@ -201,41 +253,6 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
         }
     }
 
-    fun setScreen(id: Int, source: View?) {
-        if (activeScreen != id) {
-            tintFrom = tint
-            tintTarget = 0xFF202B39.toInt()
-            tintStart = 0L
-        }
-        // A tab change within the same host can reuse the existing frost while the lens moves.
-        if (backdrop !== source) {
-            opticalGlass?.discard()
-            invalidateGlass()
-        }
-        activeScreen = id
-        backdrop = source
-        reducedMotion = GlassMotion.reduced(context) ||
-            (Build.VERSION.SDK_INT >= 26 && !ValueAnimator.areAnimatorsEnabled())
-        schedule()
-        requestSample()
-    }
-
-    private fun requestSample() {
-        if (samplePending || quality.sampleScale <= 0f || backdrop == null || !isShown) return
-        samplePending = true
-        postDelayed(sampleFrame, quality.samplePeriodMs)
-    }
-
-    fun setAmbientTint(screen: Int, color: Int) {
-        if (activeScreen != screen) return
-        val next = ColorUtils.blendARGB(0xFF202B39.toInt(), color, .55f)
-        if (next == tintTarget) return
-        tintFrom = tint
-        tintTarget = next
-        tintStart = 0L
-        schedule()
-    }
-
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         val layerWidth = MeasureSpec.makeMeasureSpec(measuredWidth, MeasureSpec.EXACTLY)
@@ -250,117 +267,124 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
         glassLayer.layout(0, 0, width, height)
         selectionLayer.layout(0, 0, width, height)
         val inset = density
-        val diameter = minOf(height - 2 * inset, maxOf(48 * density, width * .18f))
-        val gap = 8 * density
+        val diameter = minOf(height - 2 * inset, 62 * density).coerceAtLeast(0f)
         val topEdge = (height - diameter) / 2f
-        searchCircle.set(width - inset - diameter, topEdge, width - inset, topEdge + diameter)
-        capsule.set(inset, topEdge, searchCircle.left - gap, searchCircle.bottom)
-        sampleBounds.set(capsule.left, capsule.top, searchCircle.right, searchCircle.bottom)
+        capsule.set(inset, topEdge, width - inset, topEdge + diameter)
+        val stride = if (tabs.isEmpty()) 0f else capsule.width() / tabs.size
+        val lensHeight = minOf(stride * .84f, diameter - 10 * density).coerceAtLeast(0f)
+        lensGeometry = LensGeometry(capsule.left, capsule.centerY() - lensHeight / 2,
+            stride * .88f, lensHeight, stride)
         clip.rewind()
-        searchClip.rewind()
         clip.addRoundRect(capsule, diameter / 2f, diameter / 2f, Path.Direction.CW)
-        searchClip.addCircle(searchCircle.centerX(), searchCircle.centerY(), diameter / 2f, Path.Direction.CW)
-        for (index in 0..mainLastIndex) {
-            val start = capsule.left + capsule.width() * index / (mainLastIndex + 1)
-            val end = capsule.left + capsule.width() * (index + 1) / (mainLastIndex + 1)
+        for (index in tabs.indices) {
+            val start = capsule.left + stride * index
+            val end = start + stride
             visualTab(index).place(start.roundToInt(), capsule.top.roundToInt(),
                 end.roundToInt(), capsule.bottom.roundToInt())
         }
-        tabs.lastOrNull()?.place(searchCircle.left.roundToInt(), searchCircle.top.roundToInt(),
-            searchCircle.right.roundToInt(), searchCircle.bottom.roundToInt())
-        invalidateGlass()
+        iconRevision++
+        glassLayer.invalidate()
         updateTarget()
-        requestSample()
+    }
+
+    private fun renderedPosition(): Float =
+        if (dragPosition.isNaN()) position.value else dragPosition
+
+    private fun logicalPosition(x: Float): Float {
+        val visual = (x - lensGeometry.left) / lensGeometry.stride - .5f
+        return if (layoutDirection == View.LAYOUT_DIRECTION_RTL) lastSlot - visual else visual
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                touchEpoch++
+                pendingLandingEpoch = -1
+                downX = event.x
+                downY = event.y
+                val geometry = lensGeometry
+                val accessible = (context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager)
+                    .isTouchExplorationEnabled
+                dragCandidate = !accessible && GraphicsQuality.tier(context) != GlassQuality.TV && selectedIndex in 0..lastSlot &&
+                    geometry.stride > 0f && event.y >= geometry.top && event.y <= geometry.top + geometry.height &&
+                    kotlin.math.abs(logicalPosition(event.x) - renderedPosition()) * geometry.stride <= geometry.width / 2f
+                lensPressed = dragCandidate
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (dragCandidate && !dragging) {
+                    val dx = kotlin.math.abs(event.x - downX)
+                    val dy = kotlin.math.abs(event.y - downY)
+                    if (dy > touchSlop && dy >= dx) {
+                        dragCandidate = false
+                        lensPressed = false
+                    }
+                    else if (dx > touchSlop && dx > dy) {
+                        // Rebase at interception, including an in-flight settle, without jumping.
+                        dragPosition = renderedPosition()
+                        fingerOffset = logicalPosition(event.x) - dragPosition
+                        dragging = true
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        val cancel = MotionEvent.obtain(event)
+                        cancel.action = MotionEvent.ACTION_CANCEL
+                        super.dispatchTouchEvent(cancel)
+                        cancel.recycle()
+                    }
+                }
+                if (dragging) {
+                    dragPosition = (logicalPosition(event.x) - fingerOffset).coerceIn(0f, lastSlot.toFloat())
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                lensPressed = false
+                if (dragging) {
+                    dragPosition = (logicalPosition(event.x) - fingerOffset).coerceIn(0f, lastSlot.toFloat())
+                    finishDrag(commit = true)
+                    return true
+                }
+                dragCandidate = false
+            }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                lensPressed = false
+                val consumed = dragging
+                if (dragging) finishDrag(commit = false)
+                dragCandidate = false
+                if (consumed) return true
+            }
+        }
+        return if (dragging) true else super.dispatchTouchEvent(event)
+    }
+
+    private fun finishDrag(commit: Boolean) {
+        val nearest = dragPosition.roundToInt().coerceIn(0, lastSlot)
+        dragging = false
+        dragCandidate = false
+        parent?.requestDisallowInterceptTouchEvent(false)
+        if (commit && tabs[nearest].id != selectedItemId) {
+            selectedItemId = tabs[nearest].id
+            updateTarget()
+        }
+        pendingLandingEpoch = if (commit && tabs[nearest].id == selectedItemId) touchEpoch else -1
+        // Same-tab releases still settle and rebound. Cancellation only settles.
+        settleRevision++
+    }
+
+    internal fun syncTab(destinationId: Int) {
+        menu.findItem(destinationId)?.isChecked = true
+        updateTarget()
     }
 
     private fun updateTarget() {
         val next = tabs.indexOfFirst { it.id == selectedItemId }
-        if (next < 0 || next.toFloat() == targetSelection) return
-        if (!targetSelection.isFinite() || reducedMotion) {
-            selection.position = next.coerceAtMost(mainLastIndex).toFloat()
-            selection.velocity = 0f
-            searchSelection.position = if (next == tabs.lastIndex) 1f else 0f
-            searchSelection.velocity = 0f
-        }
-        if (next != tabs.lastIndex) mainSelectionTarget = next.toFloat()
-        // Cancel an already queued backdrop capture before navigation animation begins.
-        removeCallbacks(sampleFrame)
-        samplePending = false
-        targetSelection = next.toFloat()
+        if (next < 0 || next == selectedIndex) return
+        selectedIndex = next
+        glassLayer.invalidate()
+        lensTarget = next
         for (index in tabs.indices) tabs[index].refreshStyle(menu.getItem(index))
-        invalidateLens()
-        schedule()
-    }
-
-    private fun schedule() {
-        if (!isShown || !isAttachedToWindow || framePending) return
-        framePending = true
-        Choreographer.getInstance().postFrameCallback(frame)
-    }
-
-    private fun updateFrameRate(motion: Boolean) {
-        val high = motion && quality == GlassQuality.FLAGSHIP
-        if (high == highFrameRate) return
-        highFrameRate = high
-        if (Build.VERSION.SDK_INT >= 35) {
-            setRequestedFrameRate(if (high) View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
-                else View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE)
-        }
-    }
-
-    private fun animate(timestamp: Long) {
-        framePending = false
-        if (!isShown) {
-            stopFrames()
-            return
-        }
-        val elapsed = if (lastFrame == 0L) 1f / 120 else (timestamp - lastFrame) / 1_000_000_000f
-        lastFrame = timestamp
-        val previousSelection = selection.position
-        val previousSelectionVelocity = selection.velocity
-        val selectingSearch = targetSelection == tabs.lastIndex.toFloat()
-        val sliding = !draggingSelection && targetSelection.isFinite() &&
-            settle(selection, mainSelectionTarget, elapsed)
-        val previousSearch = searchSelection.position
-        val searchMoving = settle(searchSelection, if (selectingSearch) 1f else 0f, elapsed)
-        // Let the optical layer reuse its display list while the selection is in motion.
-        if (tint != tintTarget && !sliding && !searchMoving && !draggingSelection) {
-            if (tintStart == 0L) tintStart = timestamp
-            val progress = if (reducedMotion) 1f else ((timestamp - tintStart) / 220_000_000f).coerceIn(0f, 1f)
-            tint = ColorUtils.blendARGB(tintFrom, tintTarget, smoothstep(progress))
-            invalidateGlass()
-        }
-        if (selection.position != previousSelection || selection.velocity != previousSelectionVelocity ||
-            searchSelection.position != previousSearch
-        ) {
-            invalidateLens()
-        }
-        var coloring = false
-        for (index in tabs.indices) {
-            if (tabs[index].animateColor(elapsed)) coloring = true
-        }
-        updateFrameRate(sliding || searchMoving || draggingSelection || coloring)
-        if (sliding || searchMoving || coloring || (tint != tintTarget && !draggingSelection)) schedule()
-        else {
-            lastFrame = 0L
-            requestSample()
-        }
-    }
-
-    private fun smoothstep(progress: Float): Float = progress * progress * (3f - 2f * progress)
-
-    private fun settle(spring: LiquidSpring, target: Float, elapsed: Float): Boolean {
-        if (!reducedMotion) spring.step(target, elapsed)
-        if (reducedMotion || (abs(spring.position - target) < .002f && abs(spring.velocity) < .04f)) {
-            spring.position = target
-            spring.velocity = 0f
-            return false
-        }
-        return true
     }
 
     private fun visualTab(index: Int): TabView =
-        tabs[if (layoutDirection == View.LAYOUT_DIRECTION_RTL) mainLastIndex - index else index]
+        tabs[if (layoutDirection == View.LAYOUT_DIRECTION_RTL) lastSlot - index else index]
 
     override fun dispatchDraw(canvas: Canvas) {
         // NavController drives the menu's checked ID. Observe it without rebuilding foreground state.
@@ -370,7 +394,6 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
 
     private fun drawGlass(canvas: Canvas) {
         drawGlassSurface(canvas, capsule, clip)
-        drawGlassSurface(canvas, searchCircle, searchClip)
     }
 
     private fun drawGlassSurface(canvas: Canvas, bounds: RectF, shape: Path) {
@@ -378,9 +401,7 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
         val radius = bounds.height() / 2f
         canvas.save()
         canvas.clipPath(shape)
-        val drawsBackdrop = Build.VERSION.SDK_INT >= 31 && opticalGlass?.draw(canvas, sampleBounds) == true
-        val graphite = ColorUtils.blendARGB(0xFF161618.toInt(), tint, .10f)
-        paint.color = ColorUtils.setAlphaComponent(graphite, if (drawsBackdrop) 190 else 232)
+        paint.color = 0xCC161618.toInt()
         canvas.drawRect(bounds, paint)
         glassMatrix.setScale(1f, bounds.height())
         glassMatrix.postTranslate(0f, bounds.top)
@@ -397,130 +418,59 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
         paint.style = Paint.Style.FILL
     }
 
-    private fun updateLens(opacity: Float): Float {
-        if (mainLastIndex < 1 || !targetSelection.isFinite()) {
-            lens.setEmpty()
-            return 0f
-        }
-        val index = selection.position.coerceIn(-.18f, mainLastIndex + .18f)
-        val visualIndex = if (layoutDirection == View.LAYOUT_DIRECTION_RTL) mainLastIndex - index else index
-        val from = kotlin.math.floor(visualIndex).toInt().coerceIn(0, mainLastIndex - 1)
-        val first = visualTab(from)
-        val second = visualTab(from + 1)
-        val firstCenter = (first.left + first.right) * .5f
-        val secondCenter = (second.left + second.right) * .5f
-        val center = firstCenter + (secondCenter - firstCenter) * (visualIndex - from)
-        val speed = abs(selection.velocity)
-        val stretch = 11f * density * speed / (speed + 19f)
-        val pad = (if (draggingSelection) 6f else 8f) * density
-        val halfWidth = (capsule.width() / (mainLastIndex + 1) * .45f + stretch +
-            (if (draggingSelection) 2 * density else 0f)) * (.88f + .12f * opacity)
-        val direction = if (layoutDirection == View.LAYOUT_DIRECTION_RTL) -1f else 1f
-        val sweep = (selection.velocity * direction * .08f * density).coerceIn(-3f * density, 3f * density)
-        val edge = 2 * density
-        val lensCenter = (center + sweep).coerceIn(
-            capsule.left + edge + halfWidth, capsule.right - edge - halfWidth,
+    @RequiresApi(33)
+    private class DockPrism {
+        private val program = RuntimeShader(
+            """
+            uniform shader ink;
+            uniform float4 lens;
+            half4 main(float2 xy) {
+                half a = ink.eval(xy).a;
+                float2 p = (xy - lens.xy) / max(lens.zw, float2(1.0));
+                // Bow the bands vertically so they sweep across the icon like a curved lens.
+                float t = clamp(0.5 + 0.72 * p.x + 0.19 * p.y + 0.18 * p.y * p.y, 0.0, 1.0);
+                half3 color = mix(half3(0.12, 0.88, 1.0), half3(0.37, 0.49, 1.0),
+                    half(smoothstep(0.08, 0.30, t)));
+                color = mix(color, half3(0.64, 0.36, 1.0), half(smoothstep(0.30, 0.49, t)));
+                color = mix(color, half3(1.0, 0.77, 0.28), half(smoothstep(0.49, 0.72, t)));
+                color = mix(color, half3(1.0, 0.42, 0.66), half(smoothstep(0.72, 0.96, t)));
+                a *= half(0.94);
+                return half4(color * a, a);
+            }
+            """.trimIndent(),
         )
-        val halfHeight = minOf(halfWidth * .90f, capsule.height() / 2f - pad - stretch * .12f)
-        lens.set(lensCenter - halfWidth, capsule.centerY() - halfHeight,
-            lensCenter + halfWidth, capsule.centerY() + halfHeight)
-        return stretch
+
+        fun shader(mask: BitmapShader, bounds: RectF): Shader {
+            program.setInputShader("ink", mask)
+            program.setFloatUniform("lens", bounds.centerX(), bounds.centerY(), bounds.width() / 2, bounds.height() / 2)
+            return program
+        }
     }
 
-    private fun drawSelection(canvas: Canvas, stretch: Float, opacity: Float) {
-        if (lens.isEmpty) return
-        val radius = minOf(lens.width(), lens.height()) / 2f
-        lensMatrix.setScale(1f, lens.height())
-        lensMatrix.postTranslate(0f, lens.top)
-        lensLight.setLocalMatrix(lensMatrix)
-        paint.color = ColorUtils.setAlphaComponent(Color.WHITE, (255 * opacity).roundToInt())
-        paint.shader = lensLight
-        canvas.drawRoundRect(lens, radius, radius, paint)
-        paint.shader = null
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = .9f * density
-        paint.color = ColorUtils.setAlphaComponent(Color.WHITE, (38 * opacity).roundToInt())
-        canvas.drawRoundRect(lens, radius, radius, paint)
-        if (stretch > density && !reducedMotion) {
-            paint.strokeWidth = .65f * density
-            paint.color = ColorUtils.setAlphaComponent(0xFFE6F5FF.toInt(), (50 * opacity).roundToInt())
-            canvas.drawRoundRect(lens.left + density, lens.top + density,
-                lens.right - density, lens.bottom - density, radius - density, radius - density, paint)
+    private inner class IconRaster(val bitmap: Bitmap, tint: Int) {
+        val basePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = PorterDuffColorFilter(tint, PorterDuff.Mode.SRC_IN)
         }
-        paint.style = Paint.Style.FILL
-    }
+        val mask = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        private val placement = Matrix()
+        private var x = Float.NaN
+        private var y = Float.NaN
+        val ripple = ComposeShader(mask, rippleGradient, PorterDuff.Mode.SRC_IN)
 
-    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                val insideCapsule = capsule.contains(event.x, event.y)
-                if (!insideCapsule && !searchCircle.contains(event.x, event.y)) return false
-                trackingPointer = insideCapsule && accessibility?.isTouchExplorationEnabled != true && !reducedMotion
-                downX = event.x
-                downY = event.y
-                previousX = event.x
-                previousEventTime = event.eventTime
-            }
-            MotionEvent.ACTION_MOVE -> if (trackingPointer && tabs.isNotEmpty()) {
-                val dx = abs(event.x - downX)
-                if (!draggingSelection && dx > touchSlop && dx > abs(event.y - downY)) {
-                    draggingSelection = true
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    removeCallbacks(sampleFrame)
-                    samplePending = false
-                    updateFrameRate(true)
-                    MotionEvent.obtain(event).also { cancel ->
-                        cancel.action = MotionEvent.ACTION_CANCEL
-                        super.dispatchTouchEvent(cancel)
-                        cancel.recycle()
-                    }
-                }
-                if (draggingSelection) {
-                    val stride = capsule.width() / (mainLastIndex + 1)
-                    val raw = (event.x - capsule.left) / stride - .5f
-                    val edge = raw.coerceIn(0f, mainLastIndex.toFloat())
-                    val outside = raw - edge
-                    val visual = edge + outside * .18f / (1f + abs(outside))
-                    val rtl = layoutDirection == View.LAYOUT_DIRECTION_RTL
-                    selection.position = if (rtl) mainLastIndex - visual else visual
-                    val dt = (event.eventTime - previousEventTime).coerceAtLeast(1)
-                    val touchVelocity = ((event.x - previousX) / stride * 1_000f / dt *
-                        if (rtl) -1f else 1f).coerceIn(-32f, 32f)
-                    selection.velocity += (touchVelocity - selection.velocity) * (dt / (dt + 18f))
-                    previousX = event.x
-                    previousEventTime = event.eventTime
-                    invalidateLens()
-                    return true
-                }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
-                trackingPointer = false
-                if (draggingSelection) {
-                    draggingSelection = false
-                    parent?.requestDisallowInterceptTouchEvent(false)
-                    if (event.actionMasked == MotionEvent.ACTION_UP) {
-                        val index = if (searchCircle.contains(event.x, event.y)) tabs.lastIndex
-                        else selection.position.roundToInt().coerceIn(0, mainLastIndex)
-                        selectedItemId = tabs[index].id
-                    }
-                    updateTarget()
-                    invalidateLens()
-                    schedule()
-                    return true
-                }
-            }
+        fun place(left: Float, top: Float) {
+            if (x == left && y == top) return
+            x = left
+            y = top
+            placement.setTranslate(left, top)
+            mask.setLocalMatrix(placement)
         }
-        return super.dispatchTouchEvent(event)
     }
 
     private inner class TabView(context: Context) : View(context) {
         private val iconSize = (24 * density).roundToInt()
         private var sourceIcon: Drawable? = null
         private var icon: Drawable? = null
-        private var previousTint = 0
         private var tintTarget = 0
-        private var tintStart = 0
-        private var colorTime = 0f
         private var previousSelected = false
 
         init {
@@ -529,9 +479,24 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
             isFocusable = true
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
             setOnClickListener {
+                if (selectedItemId == id) return@setOnClickListener
                 selectedItemId = id
                 updateTarget()
             }
+        }
+
+        private val iconBoundsInDock = RectF()
+        private var outlineRaster: IconRaster? = null
+        private var selectedRaster: IconRaster? = null
+
+        private fun buildRaster(source: Drawable, selected: Boolean): IconRaster {
+            val bitmap = Bitmap.createBitmap(iconSize + 2, iconSize + 2, Bitmap.Config.ARGB_8888)
+            bitmap.density = Bitmap.DENSITY_NONE
+            source.state = if (selected) intArrayOf(android.R.attr.state_checked) else EMPTY_STATE_SET
+            source.setTint(Color.WHITE)
+            source.setBounds(1, 1, 1 + iconSize, 1 + iconSize)
+            source.draw(Canvas(bitmap))
+            return IconRaster(bitmap, if (selected) 0xFFC5A1FF.toInt() else Color.WHITE)
         }
 
         fun bind(item: android.view.MenuItem) {
@@ -548,35 +513,25 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
                 icon = sourceIcon?.let { drawable ->
                     (drawable.constantState?.newDrawable(resources, context.theme) ?: drawable).mutate()
                 }
+                outlineRaster = icon?.let { buildRaster(it, false) }
+                selectedRaster = icon?.let { buildRaster(it, true) }
                 updateIconBounds()
-                previousTint = 0
                 tintTarget = 0
             }
             if (tint != tintTarget || selected != previousSelected) {
                 tintTarget = tint
-                tintStart = previousTint
-                colorTime = 0f
                 previousSelected = selected
                 isSelected = selected
                 icon?.state = if (selected) intArrayOf(android.R.attr.state_checked) else EMPTY_STATE_SET
-                if (previousTint == 0 || reducedMotion) applyTint(tint)
-                else schedule()
+                applyTint(tint)
             }
             isEnabled = item.isEnabled
         }
 
         private fun applyTint(color: Int) {
-            previousTint = color
             icon?.setTint(color)
+            iconRevision++
             invalidate()
-        }
-
-        fun animateColor(elapsed: Float): Boolean {
-            if (previousTint == tintTarget) return false
-            colorTime += elapsed
-            val progress = if (reducedMotion) 1f else (colorTime / .19f).coerceAtMost(1f)
-            applyTint(ColorUtils.blendARGB(tintStart, tintTarget, smoothstep(progress)))
-            return progress < 1f
         }
 
         fun place(left: Int, top: Int, right: Int, bottom: Int) {
@@ -590,10 +545,25 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
             val left = (width - iconSize) / 2
             val top = (height - iconSize) / 2
             icon?.setBounds(left, top, left + iconSize, top + iconSize)
+            val x = (this.left + left - 1).toFloat()
+            val y = (this.top + top - 1).toFloat()
+            iconBoundsInDock.set(x, y, x + iconSize + 2, y + iconSize + 2)
+            outlineRaster?.place(x, y)
+            selectedRaster?.place(x, y)
         }
 
-        override fun onDraw(canvas: Canvas) {
-            icon?.draw(canvas)
+        fun drawDockIcon(canvas: Canvas, moving: Boolean) {
+            val raster = if (previousSelected) selectedRaster else outlineRaster
+            raster ?: return
+            canvas.drawBitmap(raster.bitmap, iconBoundsInDock.left, iconBoundsInDock.top, raster.basePaint)
+            if (moving && RectF.intersects(lensBounds, iconBoundsInDock)) {
+                // The cached bitmap has a transparent border. As a clamped alpha mask it
+                // clips the moving gradient to the icon without a per-frame offscreen layer.
+                ripplePaint.shader = if (Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated) {
+                    prism?.shader(raster.mask, lensBounds) ?: raster.ripple
+                } else raster.ripple
+                canvas.drawRoundRect(lensBounds, lensRadius, lensRadius, ripplePaint)
+            }
         }
 
         override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
@@ -603,53 +573,4 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
         }
     }
 
-    private fun stopFrames() {
-        if (framePending) Choreographer.getInstance().removeFrameCallback(frame)
-        framePending = false
-        lastFrame = 0
-        updateFrameRate(false)
-    }
-
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        qualityScope = MainScope().also { scope ->
-            scope.launch {
-                GraphicsQuality.changes.collect {
-                    automaticQuality = GraphicsQuality.preference(context) == GraphicsPreference.AUTO
-                    val next = GraphicsQuality.tier(context)
-                    if (next != quality) {
-                        quality = next
-                        if (Build.VERSION.SDK_INT >= 31) opticalGlass?.discard()
-                        opticalGlass = null
-                        opticalUnavailable = false
-                        invalidateGlass()
-                    }
-                    requestSample()
-                }
-            }
-        }
-        if (Build.VERSION.SDK_INT >= 31) {
-            frameMonitor = context.getActivity()?.window?.let { window ->
-                GlassFrameMonitor(window, context, isActive = { automaticQuality && isShown })
-            }
-        }
-        schedule()
-    }
-
-    override fun onDetachedFromWindow() {
-        stopFrames()
-        qualityScope?.cancel()
-        qualityScope = null
-        frameMonitor?.close()
-        frameMonitor = null
-        removeCallbacks(sampleFrame)
-        samplePending = false
-        opticalGlass?.discard()
-        opticalGlass = null
-        backdrop = null
-        lensOptics = null
-        lensSourceDirty = true
-        opticalUnavailable = false
-        super.onDetachedFromWindow()
-    }
 }

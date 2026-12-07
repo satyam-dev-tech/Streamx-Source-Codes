@@ -6,7 +6,7 @@
     style="@style/DarkFragment"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="?attr/primaryBlackBackground"
+    android:background="@android:color/black"
     android:clickable="true"
     android:focusable="true">
 
@@ -136,7 +136,7 @@
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:background="?attr/primaryBlackBackground"
+                android:background="@android:color/black"
                 android:orientation="vertical">
 
                 <!--
@@ -269,7 +269,7 @@
                 <FrameLayout
                     android:id="@+id/result_top_holder"
                     android:layout_width="match_parent"
-                    android:layout_height="200dp">
+                    android:layout_height="360dp">
 
                     <FrameLayout
                         android:id="@+id/result_smallscreen_holder"
@@ -296,16 +296,16 @@
                         <View
                             android:id="@+id/streamx_result_ambient"
                             android:layout_width="match_parent"
-                            android:layout_height="124dp"
+                            android:layout_height="196dp"
                             android:layout_gravity="bottom"
-                            android:background="@drawable/background_shadow" />
+                            android:background="@drawable/streamx_details_fade" />
 
                         <ImageView
                             android:id="@+id/background_poster_watermark_badge"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:maxWidth="220dp"
-                            android:maxHeight="64dp"
+                            android:maxWidth="256dp"
+                            android:maxHeight="88dp"
                             android:layout_gravity="bottom|start"
                             android:layout_marginStart="@dimen/result_padding"
                             android:layout_marginBottom="12dp"
@@ -365,7 +365,7 @@
                                 android:layout_marginBottom="5dp"
                                 android:maxLines="2"
                                 android:textColor="?attr/textColor"
-                                android:textSize="20sp"
+                                android:textSize="32sp"
                                 android:textStyle="bold"
                                 tools:text="The Perfect Run The Perfect Run" />
 
@@ -416,9 +416,10 @@
                             This has half margin and half padding to make TV focus on description look better.
                             The focus outline now settles between the poster and text.
                             -->
-                            <FrameLayout
+                            <LinearLayout
                                 android:layout_width="match_parent"
-                                android:layout_height="match_parent">
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical">
 
                                 <TextView
                                     android:id="@+id/result_description"
@@ -426,7 +427,8 @@
                                     android:layout_height="wrap_content"
                                     android:ellipsize="end"
                                     android:foreground="@drawable/outline_drawable"
-                                    android:maxLines="10"
+                                    android:maxLines="4"
+                                    android:lineSpacingExtra="3dp"
                                     android:nextFocusUp="@id/result_back"
                                     android:nextFocusDown="@id/result_bookmark_Button"
                                     android:paddingTop="5dp"
@@ -434,14 +436,15 @@
                                     android:textSize="15sp"
                                     tools:text="Ryan Quicksave Romano is an eccentric adventurer with a strange power: he can create a save-point in time and redo his life whenever he dies. Arriving in New Rome, the glitzy capital of sin of a rebuilding Europe, he finds the city torn between mega-corporations, sponsored heroes, superpowered criminals, and true monsters. It's a time of chaos, where potions can grant the power to rule the world and dangers lurk everywhere. " />
 
-                                <ImageView
-                                    android:layout_width="match_parent"
-                                    android:layout_height="30dp"
-                                    android:layout_gravity="bottom"
-                                    android:src="@drawable/background_shadow"
-                                    android:visibility="gone"
-                                    tools:ignore="ContentDescription" />
-                            </FrameLayout>
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/streamx_synopsis_toggle"
+                                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:minHeight="48dp"
+                                    android:text="@string/streamx_read_more"
+                                    android:visibility="gone" />
+                            </LinearLayout>
                         </LinearLayout>
                     </LinearLayout>
 
@@ -480,6 +483,14 @@
                         android:textColor="?attr/grayTextColor"
                         android:textSize="15sp"
                         tools:text="Cast: Joe Ligma" />
+
+                    <TextView
+                        android:id="@+id/streamx_cast_heading"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        style="@style/StreamXCinematicSection"
+                        android:text="@string/streamx_cast_crew"
+                        android:visibility="gone" />
 
                     <androidx.recyclerview.widget.RecyclerView
                         android:id="@+id/result_cast_items"
@@ -711,7 +722,7 @@
                                     android:layout_marginEnd="0dp"
                                     android:nextFocusUp="@id/result_bookmark_Button"
                                     android:nextFocusDown="@id/result_download_movie"
-                                    android:text="@string/play_movie_button"
+                                    android:text="@string/streamx_home_play_now"
                                     android:visibility="visible"
                                     app:icon="@drawable/ic_baseline_play_arrow_24">
 
@@ -958,6 +969,45 @@
                                 tools:listitem="@layout/result_episode" />
                         </LinearLayout>
                     </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/streamx_trailers_section"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            style="@style/StreamXCinematicSection"
+                            android:text="@string/streamx_trailers_extras" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/streamx_open_trailer"
+                            style="@style/BlackButton"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/streamx_watch_trailer"
+                            app:icon="@drawable/ic_baseline_play_arrow_24" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/streamx_related_heading"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        style="@style/StreamXCinematicSection"
+                        android:text="@string/streamx_more_like_this"
+                        android:visibility="gone" />
+
+                    <androidx.recyclerview.widget.RecyclerView
+                        android:id="@+id/streamx_related_row"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:nestedScrollingEnabled="false"
+                        android:orientation="horizontal"
+                        android:visibility="gone"
+                        app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager" />
 
                 </LinearLayout>
             </LinearLayout>

@@ -82,7 +82,7 @@ internal class OpticalBackdrop(context: Context, quality: GlassQuality) {
 }
 
 @RequiresApi(33)
-internal class GlassRefraction(blur: RenderEffect?, lensOnly: Boolean = false) {
+internal class GlassRefraction(private val blur: RenderEffect?, lensOnly: Boolean = false) {
     private val shader = RuntimeShader(
         """
         uniform shader content;
@@ -91,15 +91,9 @@ internal class GlassRefraction(blur: RenderEffect?, lensOnly: Boolean = false) {
         uniform float4 lens;
         uniform float lensOnly;
         half4 main(float2 xy) {
-            float2 center = capsule.xy;
-            float2 size = max(capsule.zw, float2(1.0));
-            float2 p = (xy - center) / size;
-            float edge = smoothstep(0.35, 1.05, length(p));
-            float2 offset = (center - xy) * (0.035 + edge * 0.075);
-            offset.x += flow * (1.0 - abs(clamp(p.y, -1.0, 1.0))) * edge;
-            float2 local = (xy - lens.xy) / max(lens.zw, float2(1.0));
-            float focus = 1.0 - smoothstep(0.48, 1.15, length(local));
-            float band = edge * 0.8 + focus * 0.25;
+            float2 offset;
+            float band;
+            float coverage = 1.0;
             if (lensOnly > 0.5) {
                 // The RenderNode and lens uniforms both use dock-local pixels.
                 float2 delta = xy - lens.xy;
@@ -107,15 +101,27 @@ internal class GlassRefraction(blur: RenderEffect?, lensOnly: Boolean = false) {
                 float2 q = abs(delta) - (lens.zw - radius);
                 float distance = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
                 float rim = smoothstep(-0.42, 0.0, distance / max(radius, 1.0));
-                offset = -delta * (0.16 * rim);
-                band = rim * 0.75;
+                coverage = smoothstep(0.03, 0.55, rim);
+                if (coverage < 0.01) return half4(0.0);
+                offset = -delta * (0.19 * rim);
+                band = rim * 1.8;
             } else {
+                float2 center = capsule.xy;
+                float2 size = max(capsule.zw, float2(1.0));
+                float2 p = (xy - center) / size;
+                float edge = smoothstep(0.35, 1.05, length(p));
+                offset = (center - xy) * (0.035 + edge * 0.075);
+                offset.x += flow * (1.0 - abs(clamp(p.y, -1.0, 1.0))) * edge;
+                float2 local = (xy - lens.xy) / max(lens.zw, float2(1.0));
+                float focus = 1.0 - smoothstep(0.48, 1.15, length(local));
                 offset += (lens.xy - xy) * focus * 0.14;
+                band = edge * 0.8 + focus * 0.25;
             }
             half4 color = content.eval(xy + offset);
+            if (band < 0.01) return color;
             half red = content.eval(xy + offset + float2(band, 0)).r;
             half blue = content.eval(xy + offset - float2(band, 0)).b;
-            return half4(red, color.g, blue, color.a);
+            return half4(red, color.g, blue, color.a) * half(coverage);
         }
         """.trimIndent()
     )
@@ -123,7 +129,7 @@ internal class GlassRefraction(blur: RenderEffect?, lensOnly: Boolean = false) {
         shader.setFloatUniform("lensOnly", if (lensOnly) 1f else 0f)
     }
 
-    val effect = RenderEffect.createRuntimeShaderEffect(shader, "content").let { refraction ->
+    val effect: RenderEffect get() = RenderEffect.createRuntimeShaderEffect(shader, "content").let { refraction ->
         if (blur == null) refraction else RenderEffect.createChainEffect(refraction, blur)
     }
 
@@ -144,9 +150,7 @@ internal class DockLensOptics {
         lensOnly = true,
     )
 
-    init {
-        node.setRenderEffect(shader.effect)
-    }
+    private val appliedLens = RectF()
 
     fun record(width: Int, height: Int, draw: (Canvas) -> Unit) {
         node.setPosition(0, 0, width, height)
@@ -158,9 +162,14 @@ internal class DockLensOptics {
         }
     }
 
-    fun draw(canvas: Canvas, capsule: RectF, lens: RectF, velocity: Float, opacity: Float) {
+    fun draw(canvas: Canvas, capsule: RectF, lens: RectF, opacity: Float) {
+        if (!canvas.isHardwareAccelerated || !node.hasDisplayList()) return
         node.alpha = opacity
-        shader.update(capsule, lens, velocity)
+        if (appliedLens != lens) {
+            shader.update(capsule, lens, 0f)
+            node.setRenderEffect(shader.effect)
+            appliedLens.set(lens)
+        }
         clip.rewind()
         val radius = minOf(lens.height(), lens.width()) / 2f
         clip.addRoundRect(lens, radius, radius, android.graphics.Path.Direction.CW)

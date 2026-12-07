@@ -49,7 +49,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
-import com.lagradost.cloudstream3.ui.glass.AdaptiveGlassNavigation
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
@@ -63,6 +62,8 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -143,6 +144,8 @@ internal fun StreamXHome(
     val scope = rememberCoroutineScope()
     val clearedMessage = stringResource(R.string.streamx_continue_cleared)
     val removalFailedMessage = stringResource(R.string.streamx_continue_failed)
+    val removedMessage = stringResource(R.string.streamx_continue_removed)
+    val undoLabel = stringResource(R.string.streamx_continue_undo)
     fun dismissResume(parentId: Int?) {
         if (clearing) return
         clearing = true
@@ -154,6 +157,8 @@ internal fun StreamXHome(
             }
             if (!success) resumeNotice.showSnackbar(removalFailedMessage)
             else if (parentId == null) resumeNotice.showSnackbar(clearedMessage)
+            else if (resumeNotice.showSnackbar(removedMessage, undoLabel, duration = SnackbarDuration.Short)
+                == SnackbarResult.ActionPerformed) viewModel.undoDismissResume(parentId)
         }
     }
     var reducedMotion by remember { mutableStateOf(GlassMotion.reduced(context)) }
@@ -205,8 +210,6 @@ internal fun StreamXHome(
         if (featured.isEmpty()) {
             ambientArtwork = null
             ambientColors = StreamXAmbience.baseline
-            (view.rootView.findViewById<View>(R.id.nav_view) as? AdaptiveGlassNavigation)
-                ?.setAmbientTint(R.id.navigation_home, Color(0xFF202B39).toArgb())
         }
     }
 
@@ -232,8 +235,6 @@ internal fun StreamXHome(
                             onShow = openPoster,
                             onAmbient = { colors, artwork ->
                                 ambientColors = colors
-                                (view.rootView.findViewById<View>(R.id.nav_view) as? AdaptiveGlassNavigation)
-                                    ?.setAmbientTint(R.id.navigation_home, colors.dominant.toArgb())
                                 ambientArtwork = artwork
                             },
                             onPlay = { open(it, true) },
@@ -970,7 +971,12 @@ private fun PosterShelf(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(posters, key = { "${it.apiName}\u0000${it.url}" }, contentType = { (it as? CatalogCard)?.horizontal == true }) { card ->
-                val wide = (card as? CatalogCard)?.horizontal == true
+                val resume = card as? DataStoreHelper.ResumeWatchingResult
+                val wide = resume != null || (card as? CatalogCard)?.horizontal == true
+                val episode = resume?.episode?.let {
+                    "S${(resume.season ?: 1).toString().padStart(2, '0')}E${it.toString().padStart(2, '0')}"
+                }
+                val removeDescription = stringResource(R.string.streamx_continue_remove)
                 var showActions by remember { mutableStateOf(false) }
                 Box {
                     Column(
@@ -982,12 +988,31 @@ private fun PosterShelf(
                             ),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Artwork(card, card.posterUrl, Modifier.fillMaxWidth().aspectRatio(if (wide) 1.65f else .68f)
-                            .clip(RoundedCornerShape(13.dp)))
-                        Text(card.name, color = Color.White, style = MaterialTheme.typography.bodyMedium,
+                        Box(Modifier.fillMaxWidth().aspectRatio(if (wide) 1.65f else .68f)
+                            .clip(RoundedCornerShape(13.dp))) {
+                            Artwork(card, card.posterUrl, Modifier.matchParentSize())
+                            resume?.watchPos?.takeIf { it.duration > 0 }?.let { progress ->
+                                LinearProgressIndicator(
+                                    progress = { (progress.position.toFloat() / progress.duration).coerceIn(0f, 1f) },
+                                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp),
+                                    color = Color(0xFFC5A1FF),
+                                )
+                            }
+                        }
+                        val subtitle = if (resume?.playNext == true && episode != null)
+                            stringResource(R.string.streamx_continue_next, episode) else episode
+                        Text(listOfNotNull(card.name, subtitle).joinToString(" · "), color = Color.White, style = MaterialTheme.typography.bodyMedium,
                             overflow = TextOverflow.Ellipsis, maxLines = 2)
                     }
                     if (remove != null) {
+                        IconButton(
+                            onClick = { showActions = true },
+                            modifier = Modifier.align(Alignment.TopEnd),
+                        ) {
+                            Text("⋮", color = Color.White, modifier = Modifier.semantics {
+                                contentDescription = removeDescription
+                            })
+                        }
                         DropdownMenu(expanded = showActions, onDismissRequest = { showActions = false },
                             shape = RoundedCornerShape(18.dp), containerColor = LocalGlassTint.current) {
                             DropdownMenuItem(text = { Text(stringResource(R.string.streamx_continue_remove)) }, onClick = {

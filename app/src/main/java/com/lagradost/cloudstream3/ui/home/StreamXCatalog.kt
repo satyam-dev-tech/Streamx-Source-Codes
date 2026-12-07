@@ -184,6 +184,12 @@ internal class StreamXHomeViewModel(application: Application) : AndroidViewModel
         saved
     }
 
+    suspend fun undoDismissResume(parentId: Int) = resumeLock.withLock {
+        val account = DataStoreHelper.currentAccount
+        withContext(Dispatchers.IO) { ContinueWatchingVisibility.undoDismiss(account, parentId) }
+        if (account == DataStoreHelper.currentAccount) refreshResume()
+    }
+
     override fun onCleared() {
         MainActivity.reloadHomeEvent -= onHomeReload
         super.onCleared()

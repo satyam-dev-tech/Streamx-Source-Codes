@@ -39,6 +39,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updateLayoutParams
 import com.lagradost.cloudstream3.ui.glass.AdaptiveGlassNavigation
+import com.lagradost.cloudstream3.ui.glass.GlassFrameMonitor
 import androidx.core.view.children
 import androidx.core.view.doOnPreDraw
 import androidx.core.view.get
@@ -501,6 +502,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     }
 
     private var navigationVisible = false
+    private var dockFrameMonitor: GlassFrameMonitor? = null
     private var navigationImeVisible = false
 
     private fun showsFloatingContent(destination: Int): Boolean = when (destination) {
@@ -583,18 +585,20 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             navigationVisible = isNavVisible && !isLandscape()
             val floating = navigationVisible && navView is AdaptiveGlassNavigation && showsFloatingContent(destination.id)
             navView.isVisible = navigationVisible && !navigationImeVisible
-            (navView as? AdaptiveGlassNavigation)?.setScreen(
-                destination.id, navHostFragment.takeIf { floating },
-            )
             navHostFragment.apply {
-                val marginPx = resources.getDimensionPixelSize(R.dimen.nav_rail_view_width)
-                layoutParams =
-                    (navHostFragment.layoutParams as ConstraintLayout.LayoutParams).apply {
-                        bottomToTop = if (floating) ConstraintLayout.LayoutParams.UNSET else R.id.cast_mini_controller_holder
-                        bottomToBottom = if (floating) ConstraintLayout.LayoutParams.PARENT_ID else ConstraintLayout.LayoutParams.UNSET
-                        marginStart =
-                            if (isNavVisible && isLandscape() && isLayout(TV or EMULATOR)) marginPx else 0
-                    }
+                val params = layoutParams as ConstraintLayout.LayoutParams
+                val bottomToTop = if (floating) ConstraintLayout.LayoutParams.UNSET else R.id.cast_mini_controller_holder
+                val bottomToBottom = if (floating) ConstraintLayout.LayoutParams.PARENT_ID else ConstraintLayout.LayoutParams.UNSET
+                val startMargin = if (isNavVisible && isLandscape() && isLayout(TV or EMULATOR)) {
+                    resources.getDimensionPixelSize(R.dimen.nav_rail_view_width)
+                } else 0
+                if (params.bottomToTop != bottomToTop || params.bottomToBottom != bottomToBottom ||
+                    params.marginStart != startMargin) {
+                    params.bottomToTop = bottomToTop
+                    params.bottomToBottom = bottomToBottom
+                    params.marginStart = startMargin
+                    layoutParams = params
+                }
             }
 
             /**
@@ -737,6 +741,8 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     }
 
     override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= 33) dockFrameMonitor?.close()
+        dockFrameMonitor = null
         filesToDelete.forEach { path ->
             val result = File(path).deleteRecursively()
             if (result) {
@@ -809,17 +815,33 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         }
 
         val builder = NavOptions.Builder().setLaunchSingleTop(true).setRestoreState(true)
-        if (!com.lagradost.cloudstream3.ui.glass.GlassMotion.reduced(this)) {
-            if (destinationId == R.id.navigation_settings && binding?.navView !is AdaptiveGlassNavigation) {
+        val dock = binding?.navView as? AdaptiveGlassNavigation
+        val phoneDock = dock?.takeIf { it.isShown && !isLayout(TV or EMULATOR) }
+        val motionEnabled = !com.lagradost.cloudstream3.ui.glass.GlassMotion.reduced(this)
+        val direction = if (phoneDock != null && motionEnabled) {
+            val menu = phoneDock.menu
+            val previous = navController.currentDestination
+            val from = (0 until menu.size()).firstOrNull {
+                previous?.matchDestination(menu.getItem(it).itemId) == true
+            }
+            val to = (0 until menu.size()).firstOrNull { menu.getItem(it).itemId == destinationId }
+            if (from != null && to != null && from != to) {
+                if ((to > from) != (phoneDock.layoutDirection == View.LAYOUT_DIRECTION_RTL)) 1 else -1
+            } else 0
+        } else 0
+        if (motionEnabled && direction == 0) {
+            if (destinationId == R.id.navigation_settings && dock == null) {
                 builder.setEnterAnim(R.anim.streamx_nav_enter)
                     .setExitAnim(R.anim.streamx_nav_exit)
                     .setPopEnterAnim(R.anim.streamx_nav_pop_enter)
                     .setPopExitAnim(R.anim.streamx_nav_pop_exit)
             } else {
                 builder.setEnterAnim(R.animator.streamx_crossfade_in)
-                    .setExitAnim(R.animator.streamx_crossfade_out)
                     .setPopEnterAnim(R.animator.streamx_crossfade_in)
-                    .setPopExitAnim(R.animator.streamx_crossfade_out)
+                if (phoneDock == null) {
+                    builder.setExitAnim(R.animator.streamx_crossfade_out)
+                        .setPopExitAnim(R.animator.streamx_crossfade_out)
+                }
             }
         }
         if (item.order and Menu.CATEGORY_SECONDARY == 0) {
@@ -831,7 +853,20 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         }
         return try {
             navController.navigate(destinationId, null, builder.build())
-            navController.currentDestination?.matchDestination(destinationId) == true
+            val accepted = navController.currentDestination?.matchDestination(destinationId) == true
+            if (accepted && phoneDock != null) {
+                phoneDock.syncTab(destinationId)
+                if (direction != 0) binding?.navHostFragment?.let { host ->
+                    // Restored fragment transactions may reuse their old animations. Start the
+                    // slide on the persistent content host for both fresh and restored tabs.
+                    val offset = host.translationX
+                    host.animate().cancel()
+                    host.translationX = if (offset == 0f) direction * host.width * .24f else offset
+                    host.animate().translationX(0f).setDuration(180L)
+                        .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+                }
+            }
+            accepted
         } catch (e: IllegalArgumentException) {
             Log.e("NavigationError", "Failed to navigate: ${e.message}")
             false
@@ -1364,6 +1399,12 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
 
         binding?.apply {
             if (navView is AdaptiveGlassNavigation) {
+                if (Build.VERSION.SDK_INT >= 33 && !isLayout(TV or EMULATOR)) {
+                    dockFrameMonitor?.close()
+                    dockFrameMonitor = GlassFrameMonitor(window, this@MainActivity) {
+                        navView.isShown && window.decorView.hasWindowFocus()
+                    }
+                }
                 ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
                     val view = navView
                     val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())

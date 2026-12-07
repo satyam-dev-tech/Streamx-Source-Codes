@@ -71,6 +71,11 @@ internal object ContinueWatchingVisibility {
         edit.commit()
     }
 
+    fun undoDismiss(account: String, parentId: Int): Boolean = serialized {
+        val prefs = preferences() ?: return@serialized false
+        prefs.edit().remove("$account/items/$parentId").commit()
+    }
+
     fun dismiss(account: String, parentId: Int?): Boolean = synchronized(lock) {
         val prefs = preferences() ?: return false
         val key = "$account/generation"
@@ -84,7 +89,8 @@ internal object ContinueWatchingVisibility {
             edit.putLong("$prefix$parentId", generation)
         }
         if (!edit.commit()) return false
-        val ids = if (parentId == null) DataStoreHelper.getAllResumeStateIds(account).orEmpty() else listOf(parentId)
+        if (parentId != null) return true
+        val ids = DataStoreHelper.getAllResumeStateIds(account).orEmpty()
         ids.forEach { id ->
             val resume = DataStoreHelper.getLastWatched(id, account) ?: return@forEach
             if (resume.playbackGeneration < generation) {

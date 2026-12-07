@@ -53,6 +53,7 @@ import com.lagradost.cloudstream3.utils.DataStoreHelper.getResultWatchState
 import com.lagradost.cloudstream3.utils.DataStoreHelper.getViewPos
 import com.lagradost.cloudstream3.utils.downloader.DownloadObjects
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import java.util.EnumSet
@@ -92,7 +93,7 @@ class HomeViewModel : ViewModel() {
                         headerCache
                     }
 
-                    val watchPos = getViewPos(resume.episodeId)
+                    val watchPos = if (resume.playNext) null else getViewPos(resume.episodeId)
 
                     DataStoreHelper.ResumeWatchingResult(
                         data.name,
@@ -105,7 +106,8 @@ class HomeViewModel : ViewModel() {
                         resume.parentId,
                         resume.episode,
                         resume.season,
-                        resume.isFromDownload
+                        resume.isFromDownload,
+                        playNext = resume.playNext,
                     )
                 }
             }
@@ -490,6 +492,20 @@ class HomeViewModel : ViewModel() {
             list.addAll(it)
         }
         loadStoredData(list)
+    }
+
+    fun setResumeDismissed(parentId: Int, dismissed: Boolean, onSuccess: () -> Unit = {}) {
+        val account = DataStoreHelper.currentAccount
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                if (dismissed) ContinueWatchingVisibility.dismiss(account, parentId)
+                else ContinueWatchingVisibility.undoDismiss(account, parentId)
+            }
+            if (saved && account == DataStoreHelper.currentAccount) {
+                reloadStored()
+                onSuccess()
+            }
+        }
     }
 
     fun reloadStored() {

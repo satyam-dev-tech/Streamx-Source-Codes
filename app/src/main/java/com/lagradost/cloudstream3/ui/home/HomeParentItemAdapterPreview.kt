@@ -237,8 +237,18 @@ class HomeParentItemAdapterPreview(
                         2 -> {
                             val card = callback.card
                             if (card is DataStoreHelper.ResumeWatchingResult) {
-                                DataStoreHelper.removeLastWatched(card.parentId)
-                                viewModel.reloadStored()
+                                card.parentId?.let { id ->
+                                    viewModel.setResumeDismissed(id, true) {
+                                        if (callback.view.isAttachedToWindow) {
+                                            com.google.android.material.snackbar.Snackbar.make(
+                                                callback.view, R.string.streamx_continue_removed,
+                                                com.google.android.material.snackbar.Snackbar.LENGTH_LONG,
+                                            ).setAction(R.string.streamx_continue_undo) {
+                                                viewModel.setResumeDismissed(id, false)
+                                            }.show()
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

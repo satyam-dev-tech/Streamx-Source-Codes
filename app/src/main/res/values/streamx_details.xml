@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="streamx_read_more">Read More</string>
+    <string name="streamx_read_less">Read Less</string>
+    <string name="streamx_cast_crew">Cast &amp; Crew</string>
+    <string name="streamx_trailers_extras">Trailers &amp; Extras</string>
+    <string name="streamx_watch_trailer">Watch Trailer</string>
+    <string name="streamx_more_like_this">More Like This</string>
+    <style name="StreamXCinematicSection">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">20dp</item>
+        <item name="android:layout_marginBottom">8dp</item>
+        <item name="android:textColor">@android:color/white</item>
+        <item name="android:textSize">20sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+</resources>

@@ -27,7 +27,6 @@ import com.lagradost.cloudstream3.syncproviders.SyncAPI
 import com.lagradost.cloudstream3.ui.WatchType
 import com.lagradost.cloudstream3.ui.library.ListSorting
 import com.lagradost.cloudstream3.ui.player.ExtractorUri
-import com.lagradost.cloudstream3.ui.player.NEXT_WATCH_EPISODE_PERCENTAGE
 import com.lagradost.cloudstream3.ui.result.EpisodeSortType
 import com.lagradost.cloudstream3.ui.result.ResultEpisode
 import com.lagradost.cloudstream3.ui.result.VideoWatchState
@@ -517,6 +516,7 @@ object DataStoreHelper {
         @JsonProperty("quality") @SerialName("quality") override var quality: SearchQuality? = null,
         @JsonProperty("posterHeaders") @SerialName("posterHeaders") override var posterHeaders: Map<String, String>? = null,
         @JsonProperty("score") @SerialName("score") override var score: Score? = null,
+        val playNext: Boolean = false,
     ) : SearchResponse
 
     /**
@@ -583,6 +583,7 @@ object DataStoreHelper {
         isFromDownload: Boolean = false,
         updateTime: Long? = null,
         playbackGeneration: Long = 0L,
+        playNext: Boolean = false,
     ) {
         if (parentId == null) return
         setKey(
@@ -596,6 +597,7 @@ object DataStoreHelper {
                 updateTime ?: System.currentTimeMillis(),
                 isFromDownload,
                 playbackGeneration,
+                playNext,
             )
         )
     }
@@ -709,11 +711,12 @@ object DataStoreHelper {
 
     /**
      * Sets the position, duration, and resume data of an episode/movie,
-     * If nextEpisode is not specified it will not be able to set the next episode as resumable if progress > NEXT_WATCH_EPISODE_PERCENTAGE
+     * Advance the resume entry only when the player reports completion.
      */
     fun setViewPosAndResume(
         id: Int?, position: Long, duration: Long, currentEpisode: Any?, nextEpisode: Any?,
         playbackGeneration: Long,
+        completed: Boolean = false,
     ) = ContinueWatchingVisibility.serialized {
         if (duration <= 0L) return@serialized
         val account = currentAccount
@@ -737,8 +740,7 @@ object DataStoreHelper {
             }
         }
 
-        val percentage = position * 100L / duration
-        val nextEp = percentage >= NEXT_WATCH_EPISODE_PERCENTAGE
+        val nextEp = completed
         val resumeMeta = if (nextEp) nextEpisode else currentEpisode
         if (resumeMeta == null && nextEp) {
             // remove last watched as it is the last episode and you have watched too much
@@ -762,6 +764,7 @@ object DataStoreHelper {
                         resumeMeta.season,
                         isFromDownload = false,
                         playbackGeneration = playbackGeneration,
+                        playNext = nextEp,
                     )
                 }
 
@@ -773,6 +776,7 @@ object DataStoreHelper {
                         resumeMeta.season,
                         isFromDownload = true,
                         playbackGeneration = playbackGeneration,
+                        playNext = nextEp,
                     )
                 }
             }

@@ -180,6 +180,7 @@ object DownloadObjects {
         @JsonProperty("updateTime") @SerialName("updateTime") val updateTime: Long,
         @JsonProperty("isFromDownload") @SerialName("isFromDownload") val isFromDownload: Boolean,
         val playbackGeneration: Long = 0L,
+        val playNext: Boolean = false,
     )
 
     data class DownloadStatus(
