@@ -16,6 +16,7 @@ import com.lagradost.cloudstream3.ui.APIRepository
 import com.lagradost.cloudstream3.ui.home.HomeViewModel
 import com.lagradost.cloudstream3.utils.Coroutines.ioSafe
 import com.lagradost.cloudstream3.utils.DataStoreHelper.currentAccount
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
@@ -108,6 +109,7 @@ class SearchViewModel : ViewModel() {
         suggestionJob = ioSafe {
             delay(300) // Debounce
             val suggestions = SearchSuggestionApi.getSuggestions(query)
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             _searchSuggestions.postValue(suggestions)
         }
     }
@@ -157,7 +159,8 @@ class SearchViewModel : ViewModel() {
 
     private fun bundleSearch(lists: Map<String, ExpandableSearchList>): ExpandableSearchList {
         if (lists.size == 1) {
-            return lists.values.first()
+            val result = lists.values.first()
+            return ExpandableSearchList(result.list.distinctBy { it.apiName to it.url }, 1, result.hasNext)
         }
 
         val list = ArrayList<SearchResponse>()
@@ -178,7 +181,7 @@ class SearchViewModel : ViewModel() {
             index++
         }
 
-        return ExpandableSearchList(list, 1, false)
+        return ExpandableSearchList(list.distinctBy { it.apiName to it.url }, 1, false)
     }
 
     private fun search(

@@ -27,6 +27,8 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import androidx.core.graphics.blue
 import androidx.core.graphics.green
 import androidx.core.graphics.red
@@ -233,6 +235,8 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
     }
 
     override fun onDestroyView() {
+        sleepTimer?.cancel()
+        sleepDeadline = 0L
         playerHostView?.releaseOverlayLayoutListener()
         playerBinding = null
         super.onDestroyView()
@@ -646,6 +650,38 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
                 .toFloat() * binding.speedBar.stepSize
     }
 
+    private var sleepTimer: kotlinx.coroutines.Job? = null
+    private var sleepDeadline = 0L
+
+    private fun showSleepTimer() {
+        val host = activity ?: return
+        val minutes = listOf(0, 15, 30, 45, 60, 90)
+        val labels = minutes.map {
+            if (it == 0) getString(R.string.streamx_timer_off)
+            else getString(R.string.streamx_timer_minutes, it)
+        }
+        val remaining = sleepDeadline - android.os.SystemClock.elapsedRealtime()
+        val title = if (remaining > 0) getString(R.string.streamx_timer_active, (remaining + 59999) / 60000)
+            else getString(R.string.streamx_timer)
+        AlertDialog.Builder(host, R.style.AlertDialogCustom)
+            .setTitle(title)
+            .setItems(labels.toTypedArray()) { _, index ->
+                sleepTimer?.cancel()
+                sleepDeadline = 0L
+                val duration = minutes[index] * 60000L
+                if (duration > 0) {
+                    sleepDeadline = android.os.SystemClock.elapsedRealtime() + duration
+                    sleepTimer = viewLifecycleOwner.lifecycleScope.launch {
+                        kotlinx.coroutines.delay(duration)
+                        sleepDeadline = 0L
+                        player.handleEvent(CSPlayerEvent.Pause, PlayerEventSource.UI)
+                    }
+                }
+            }
+            .setOnDismissListener { playerBinding?.playerSpeedBtt?.requestFocus() }
+            .show()
+    }
+
     private fun showSpeedDialog() {
         val act = activity ?: return
         val isPlaying = player.getIsPlaying()
@@ -704,6 +740,7 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
         val builder =
             AlertDialog.Builder(act, R.style.AlertDialogCustom)
                 .setView(binding.root)
+                .setNeutralButton(R.string.streamx_timer) { _, _ -> showSleepTimer() }
         builder.setOnDismissListener(dismiss)
         val dialog = builder.create()
         this.selectSpeedDialog = dialog

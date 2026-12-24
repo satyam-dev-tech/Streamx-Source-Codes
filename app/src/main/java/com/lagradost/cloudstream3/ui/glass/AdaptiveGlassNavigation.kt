@@ -116,6 +116,7 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
     private var dragPosition by mutableFloatStateOf(Float.NaN)
     private var settleRevision by mutableIntStateOf(0)
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var lastFeedbackSlot = -1
     private var dragCandidate = false
     private var downX = 0f
     private var downY = 0f
@@ -322,6 +323,7 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
                         // Rebase at interception, including an in-flight settle, without jumping.
                         dragPosition = renderedPosition()
                         fingerOffset = logicalPosition(event.x) - dragPosition
+                        lastFeedbackSlot = dragPosition.roundToInt()
                         dragging = true
                         parent?.requestDisallowInterceptTouchEvent(true)
                         val cancel = MotionEvent.obtain(event)
@@ -332,6 +334,13 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
                 }
                 if (dragging) {
                     dragPosition = (logicalPosition(event.x) - fingerOffset).coerceIn(0f, lastSlot.toFloat())
+                    val slot = dragPosition.roundToInt()
+                    if (slot != lastFeedbackSlot && kotlin.math.abs(dragPosition - slot) < .42f) {
+                        lastFeedbackSlot = slot
+                        if (Build.VERSION.SDK_INT >= 27) {
+                            performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                        }
+                    }
                     return true
                 }
             }

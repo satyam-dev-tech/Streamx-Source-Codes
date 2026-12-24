@@ -588,7 +588,7 @@ class CS3IPlayer : IPlayer {
      * @return True if the player should be reloaded
      * */
     override fun setPreferredSubtitles(subtitle: SubtitleData?): Boolean {
-        Log.i(TAG, "setPreferredSubtitles init $subtitle")
+        Log.i(TAG, "Updating subtitle preference")
         currentSubtitles = subtitle
         val trackSelector = exoPlayer?.trackSelector as? DefaultTrackSelector ?: return false
         // Disable subtitles if null
@@ -1378,8 +1378,9 @@ class CS3IPlayer : IPlayer {
                                 if (cacheSize > Int.MAX_VALUE) Int.MAX_VALUE else cacheSize.toInt()
                             }
                         )
+                        // Keep more of the byte budget available for forward buffering on mobile.
                         .setBackBuffer(
-                            30000,
+                            if (onlineSource != null && (network.metered || network.cellular)) 10_000 else 30_000,
                             true
                         )
                         .apply {

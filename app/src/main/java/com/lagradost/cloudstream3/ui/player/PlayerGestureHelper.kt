@@ -40,7 +40,6 @@ import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
 import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
-import com.lagradost.cloudstream3.utils.DataStoreHelper
 import com.lagradost.cloudstream3.utils.UIHelper.getStatusBarHeight
 import com.lagradost.cloudstream3.utils.Vector2
 import kotlin.math.abs
@@ -132,7 +131,11 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
     /** Hold / speed-up */
     val holdHandler = Handler(Looper.getMainLooper())
     var hasTriggeredSpeedUp = false
+    private var speedBeforeHold = 1f
     val holdRunnable = Runnable {
+        if (isLocked || !isCurrentTouchValid || !playerView.player.getIsPlaying()) return@Runnable
+        speedBeforeHold = playerView.player.getPlaybackSpeed()
+        playerView.playerHolder?.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
         playerView.player.setPlaybackSpeed(2.0f)
         showOrHideSpeedUp(true)
         playerView.callbacks?.onHoldSpeedUp(true)
@@ -219,8 +222,8 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
             swipeVerticalEnabled = sm.getBoolean(context.getString(R.string.swipe_vertical_enabled_key), true)
             swipeHorizontalEnabled = sm.getBoolean(context.getString(R.string.swipe_enabled_key), true)
             extraBrightnessEnabled = sm.getBoolean(context.getString(R.string.extra_brightness_key), false)
-            speedupEnabled = sm.getBoolean(context.getString(R.string.speedup_key), false)
-            doubleTapEnabled = sm.getBoolean(context.getString(R.string.double_tap_enabled_key), false)
+            speedupEnabled = sm.getBoolean(context.getString(R.string.speedup_key), true)
+            doubleTapEnabled = sm.getBoolean(context.getString(R.string.double_tap_enabled_key), true)
             doubleTapPauseEnabled = sm.getBoolean(context.getString(R.string.double_tap_pause_enabled_key), false)
             fastForwardTime = sm.getInt(context.getString(R.string.double_tap_seek_time_key), 10).toLong() * 1000L
         } catch (_: Exception) {
@@ -977,7 +980,9 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
             return false
         }
 
-        val timeSinceLast = System.currentTimeMillis() - lastTouchEndTime
+        val now = android.os.SystemClock.uptimeMillis()
+        val timeSinceLast = now - lastTouchEndTime
+        lastTouchEndTime = now
         return if (!isLocked && timeSinceLast < DOUBLE_TAP_MINIMUM_TIME_BETWEEN) {
             /** Double-tap */
             tapCount++
@@ -1164,13 +1169,13 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> {
                 holdHandler.removeCallbacks(holdRunnable)
                 if (hasTriggeredSpeedUp) {
-                    playerView.player.setPlaybackSpeed(DataStoreHelper.playBackSpeed)
+                    playerView.player.setPlaybackSpeed(speedBeforeHold)
                     showOrHideSpeedUp(false)
                     playerView.callbacks?.onHoldSpeedUp(false)
                     hasTriggeredSpeedUp = false
                 }
 
-                if (isCurrentTouchValid) {
+                if (event.actionMasked == MotionEvent.ACTION_UP && isCurrentTouchValid) {
                     // Horizontal seek on release
                     if (swipeHorizontalEnabled && currentTouchAction == TouchAction.Time && !isLocked) {
                         val startTime = currentTouchStartPlayerTime
@@ -1201,7 +1206,7 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
                 playerView.callbacks?.onGestureEnd(hadSwipe, uiShowingBeforeGesture)
 
                 // Reset touch
-                lastTouchEndTime = System.currentTimeMillis()
+                if (hadSwipe || event.actionMasked == MotionEvent.ACTION_CANCEL) lastTouchEndTime = 0L
                 isCurrentTouchValid = false
                 currentTouchStart = null
                 currentLastTouchAction = currentTouchAction

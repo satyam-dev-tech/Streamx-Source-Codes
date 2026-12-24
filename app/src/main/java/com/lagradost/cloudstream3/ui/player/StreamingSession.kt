@@ -46,16 +46,6 @@ internal fun streamNetwork(context: Context): StreamNetwork {
     return StreamNetwork(type, cellular, metered, restricted && metered)
 }
 
-internal data class StreamBuffer(val minimum: Int, val maximum: Int, val startup: Int, val recovery: Int)
-
-internal fun streamBuffer(mobile: Boolean, configuredMaximum: Long): StreamBuffer {
-    val profile = if (mobile) StreamBuffer(30_000, 60_000, 3_000, 5_000)
-        else StreamBuffer(15_000, 50_000, 2_000, 3_000)
-    if (configuredMaximum <= 0) return profile
-    val max = configuredMaximum.coerceIn(profile.recovery.toLong(), Int.MAX_VALUE.toLong()).toInt()
-    return profile.copy(minimum = minOf(profile.minimum, max), maximum = max)
-}
-
 internal fun httpStatus(error: Throwable): Int? =
     generateSequence(error) { it.cause }.take(12)
         .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
@@ -93,6 +83,7 @@ internal class StreamingSession(
     private var startupMs: Long? = null
     private var bufferStartedAt: Long? = null
     private var readyAt = 0L
+    private var seeking = false
     private var lastStallAt = 0L
     private var recentStalls = 0
     private var stallCount = 0
@@ -125,7 +116,9 @@ internal class StreamingSession(
 
         val now = SystemClock.elapsedRealtime()
         if (stabilityCap != Int.MAX_VALUE && readyAt > 0 && now - readyAt >= 45_000 && now - lastStallAt >= 45_000) {
-            stabilityCap = Int.MAX_VALUE
+            stabilityCap = if (player.isPlaying) recoveredBitrate(stabilityCap, bandwidth.bitrateEstimate)
+                else stabilityCap
+            readyAt = now
             recentStalls = 0
         }
         val network = streamNetwork(context)
@@ -150,11 +143,30 @@ internal class StreamingSession(
         if (!manual) applyQuality()
     }
 
-    override fun onPlaybackStateChanged(playbackState: Int) {
+    override fun onPositionDiscontinuity(
+        oldPosition: Player.PositionInfo,
+        newPosition: Player.PositionInfo,
+        reason: Int,
+    ) {
+        if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+            seeking = true
+        }
+    }
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        readyAt = if (isPlaying) SystemClock.elapsedRealtime() else 0L
+    }
+
+    // Media3 batches callbacks. Inspect the whole batch so a seek cannot count as a network stall.
+    override fun onEvents(player: Player, events: Player.Events) {
+        val seekInBatch = seeking
+        seeking = false
+        if (!events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)) return
+        val playbackState = player.playbackState
         val now = SystemClock.elapsedRealtime()
         if (playbackState == Player.STATE_BUFFERING) {
             readyAt = 0
-            if (startupMs != null && player.playWhenReady) {
+            if (countsAsStall(startupMs != null, player.playWhenReady, seekInBatch)) {
                 bufferStartedAt = now
                 stallCount++
                 recentStalls = if (now - lastStallAt <= 45_000) recentStalls + 1 else 1
@@ -164,7 +176,7 @@ internal class StreamingSession(
                     }
                 ) {
                     val estimate = bandwidth.bitrateEstimate
-                    val current = player.videoFormat?.bitrate?.takeIf { it > 0 }?.toLong() ?: estimate
+                    val current = this.player.videoFormat?.bitrate?.takeIf { it > 0 }?.toLong() ?: estimate
                     stabilityCap = minOf(stabilityCap, (minOf(current, estimate) * 0.72)
                         .toInt().coerceIn(350_000, 8_000_000))
                     applyQuality()
@@ -173,7 +185,7 @@ internal class StreamingSession(
         } else {
             bufferStartedAt?.let { bufferMs += now - it }
             bufferStartedAt = null
-            readyAt = if (playbackState == Player.STATE_READY) now else 0
+            readyAt = if (player.isPlaying) now else 0
         }
     }
 
@@ -187,6 +199,7 @@ internal class StreamingSession(
 
     override fun onLoadError(eventTime: AnalyticsListener.EventTime, loadEventInfo: LoadEventInfo,
         mediaLoadData: MediaLoadData, error: IOException, wasCanceled: Boolean) {
+        if (wasCanceled) return
         httpStatus(error)?.let {
             errors++
             lastHttp = it

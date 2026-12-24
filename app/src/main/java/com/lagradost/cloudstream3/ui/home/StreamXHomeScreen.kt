@@ -749,7 +749,8 @@ private fun HeroCarousel(
                 getResultWatchState(loaded.getId()) != WatchType.NONE
         }
     }
-    LaunchedEffect(backdropCard) {
+    LaunchedEffect(backdropCard, visible) {
+        if (!visible) return@LaunchedEffect
         val imageUrl = backdropCard.posterUrl ?: return@LaunchedEffect
         val request = StreamXAmbience.request(context, imageUrl, backdropCard.posterHeaders).size(384).build()
         coroutineScope {
@@ -758,8 +759,8 @@ private fun HeroCarousel(
             currentOnAmbient(palette.await(), image.await())
         }
     }
-    LaunchedEffect(motion.page, cards, visible) {
-        if (!visible) return@LaunchedEffect
+    LaunchedEffect(motion.page, cards, visible, reduced) {
+        if (!visible || reduced) return@LaunchedEffect
         val settledIndex = featuredIndex(motion.page, count)
         val offsets = when (count) {
             1 -> emptyList()
