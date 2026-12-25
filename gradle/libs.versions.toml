@@ -68,8 +68,8 @@ minSdk = "23"
 compileSdk = "37"
 targetSdk = "36"
 
-versionCode = "127"
-versionName = "4.9.1-streamx.60"
+versionCode = "128"
+versionName = "4.9.1-streamx.61"
 
 [libraries]
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }

@@ -97,6 +97,10 @@ data class VideoState(
      * Use .links if order is not needed */
     @Contract(pure = true)
     fun sortLinks(qualityProfile: Int): List<DisplayLink> {
+        if (links.size == 1 && links.first().second != null) {
+            val local = links.first()
+            return listOf(DisplayLink(local, !hasLinkErrored(local), 0))
+        }
         sortedLinks[qualityProfile]?.let {
             return it
         }

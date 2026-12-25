@@ -40,7 +40,6 @@ import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
 import com.lagradost.cloudstream3.ui.settings.Globals.isLandscape
 import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
-import com.lagradost.cloudstream3.utils.AppContextUtils.loadResult
 import com.lagradost.cloudstream3.utils.BackPressedCallbackHelper.attachBackPressedCallback
 import com.lagradost.cloudstream3.utils.BackPressedCallbackHelper.detachBackPressedCallback
 import com.lagradost.cloudstream3.utils.DOWNLOAD_EPISODE_CACHE
@@ -273,9 +272,6 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
                 }
             }
 
-            DOWNLOAD_ACTION_LOAD_RESULT -> {
-                activity?.loadResult(click.data.url, click.data.apiName, click.data.name)
-            }
         }
     }
 

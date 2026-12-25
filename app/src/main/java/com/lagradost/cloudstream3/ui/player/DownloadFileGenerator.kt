@@ -2,7 +2,8 @@ package com.lagradost.cloudstream3.ui.player
 
 import android.net.Uri
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.context
-import com.lagradost.cloudstream3.CommonActivity.activity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.ui.player.PlayerSubtitleHelper.Companion.toSubtitleMimeType
 import com.lagradost.cloudstream3.utils.ExtractorLink
@@ -31,26 +32,28 @@ class DownloadFileGenerator(
     ): Boolean {
         val meta = videos.getOrNull(offset) ?: return false
 
-        if (meta.uri == Uri.EMPTY) {
-            // We do this here so that we only load it when
-            // we actually need it as it can be more expensive.
-            val info = meta.id?.let { id ->
-                activity?.let { act ->
-                    getDownloadFileInfo(act, id)
-                }
-            }
+        val ctx = context ?: return false
+        val resolved = if (meta.uri == Uri.EMPTY) {
+            val id = meta.id ?: return false
+            val info = withContext(Dispatchers.IO) { getDownloadFileInfo(ctx, id) }
+            if (info == null || !info.complete) return false
+            meta.copy(uri = info.path)
+        } else meta
+        callback(null to resolved)
 
-            if (info == null || info.fileLength <= 0) return false
-            callback(null to meta.copy(uri = info.path))
-        } else callback(null to meta)
-
-        val ctx = context ?: return true
         val relative = meta.relativePath ?: return true
         val display = meta.displayName ?: return true
 
         val cleanDisplay = cleanDisplayName(display)
 
-        getFolder(ctx, relative, meta.basePath)?.forEach { (name, uri) ->
+        val files = withContext(Dispatchers.IO) {
+            try {
+                getFolder(ctx, relative, meta.basePath)
+            } catch (_: SecurityException) {
+                null // Some providers grant the file but not the surrounding folder.
+            }
+        }
+        files?.forEach { (name, uri) ->
             if (isMatchingSubtitle(name, display, cleanDisplay)) {
                 val cleanName = cleanDisplayName(name)
                 val lastNum = Regex(" ([0-9]+)$")

@@ -1616,6 +1616,11 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     private fun noLinksFound() {
+        if (viewModel.generator is DownloadFileGenerator) {
+            showToast(R.string.streamx_offline_file_missing, Toast.LENGTH_LONG)
+            activity?.popCurrentPage()
+            return
+        }
         viewModel.forceClearCache = true
         val hiddenLinks = viewModel.state.sortLinks(currentQualityProfile).count { !it.shouldUseLink }
 
@@ -2391,7 +2396,7 @@ class GeneratorPlayer : FullScreenPlayer() {
         unwrapBundle(savedInstanceState)
         unwrapBundle(arguments)
 
-        sync.updateUserData()
+        if (viewModel.generator !is DownloadFileGenerator) sync.updateUserData()
 
         preferredAutoSelectSubtitles = getAutoSelectLanguageTagIETF()
 

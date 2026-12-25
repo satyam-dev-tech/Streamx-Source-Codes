@@ -30,7 +30,6 @@ const val DOWNLOAD_ACTION_LONG_CLICK = 5
 const val DOWNLOAD_ACTION_CANCEL_PENDING = 6
 
 const val DOWNLOAD_ACTION_GO_TO_CHILD = 0
-const val DOWNLOAD_ACTION_LOAD_RESULT = 1
 
 sealed class VisualDownloadCached {
     abstract val currentBytes: Long
@@ -43,6 +42,7 @@ sealed class VisualDownloadCached {
         override val totalBytes: Long,
         override val data: DownloadObjects.DownloadEpisodeCached,
         override var isSelected: Boolean,
+        val complete: Boolean = false,
     ) : VisualDownloadCached()
 
     data class Header(
@@ -50,6 +50,7 @@ sealed class VisualDownloadCached {
         override val totalBytes: Long,
         override val data: DownloadObjects.DownloadHeaderCached,
         override var isSelected: Boolean,
+        val complete: Boolean = false,
         val child: DownloadObjects.DownloadEpisodeCached?,
         val currentOngoingDownloads: Int,
         val totalDownloads: Int,
@@ -110,12 +111,8 @@ class DownloadAdapter(
                     }
                 } else {
                     setOnClickListener {
-                        onHeaderClickEvent.invoke(
-                            DownloadHeaderClickEvent(
-                                DOWNLOAD_ACTION_LOAD_RESULT,
-                                data
-                            )
-                        )
+                        // Use the same local route as the row, including the series picker.
+                        episodeHolder.performClick()
                     }
                 }
 
@@ -172,20 +169,20 @@ class DownloadAdapter(
         }
 
         downloadButton.resetView()
-        val status = downloadButton.getStatus(card.child.id, card.currentBytes, card.totalBytes)
+        val status = downloadButton.getStatus(card.child.id, card.currentBytes, card.totalBytes, card.complete)
         if (status == DownloadStatusTell.IsDone) {
             // We do this here instead if we are finished downloading
             // so that we can use the value from the view model
             // rather than extra unneeded disk operations and to prevent a
             // delay in updating download icon state.
             downloadButton.setProgress(card.currentBytes, card.totalBytes)
-            downloadButton.applyMetaData(card.child.id, card.currentBytes, card.totalBytes)
+            downloadButton.applyMetaData(card.child.id, card.currentBytes, card.totalBytes, card.complete)
             // We will let the view model handle this
             downloadButton.doSetProgress = false
             downloadButton.progressBar.progressDrawable =
                 downloadButton.getDrawableFromStatus(status)
                     ?.let { ContextCompat.getDrawable(downloadButton.context, it) }
-            downloadHeaderInfo.text = formattedSize
+            downloadHeaderInfo.text = root.context.getString(R.string.streamx_offline_available, formattedSize)
         } else {
             // We need to make sure we restore the correct progress
             // when we refresh data in the adapter.
@@ -279,21 +276,21 @@ class DownloadAdapter(
             }
 
             downloadButton.resetView()
-            val status = downloadButton.getStatus(data.id, card.currentBytes, card.totalBytes)
+            val status = downloadButton.getStatus(data.id, card.currentBytes, card.totalBytes, card.complete)
             if (status == DownloadStatusTell.IsDone) {
                 // We do this here instead if we are finished downloading
                 // so that we can use the value from the view model
                 // rather than extra unneeded disk operations and to prevent a
                 // delay in updating download icon state.
                 downloadButton.setProgress(card.currentBytes, card.totalBytes)
-                downloadButton.applyMetaData(data.id, card.currentBytes, card.totalBytes)
+                downloadButton.applyMetaData(data.id, card.currentBytes, card.totalBytes, card.complete)
                 // We will let the view model handle this
                 downloadButton.doSetProgress = false
                 downloadButton.progressBar.progressDrawable =
                     downloadButton.getDrawableFromStatus(status)
                         ?.let { ContextCompat.getDrawable(downloadButton.context, it) }
                 downloadChildEpisodeTextExtra.text =
-                    formatShortFileSize(downloadChildEpisodeTextExtra.context, card.totalBytes)
+                    root.context.getString(R.string.streamx_offline_available, formatShortFileSize(downloadChildEpisodeTextExtra.context, card.totalBytes))
             } else {
                 // We need to make sure we restore the correct progress
                 // when we refresh data in the adapter.

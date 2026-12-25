@@ -186,8 +186,8 @@ object VideoDownloadManager {
     private val DOWNLOAD_FAILED = DownloadStatus(retrySame = true, tryNext = true, success = false)
 
     /** The download only downloaded partial */
-    private val DOWNLOAD_PARTIAL_SUCCESS =
-        DownloadStatus(retrySame = true, tryNext = false, success = true)
+    private val DOWNLOAD_PARTIAL =
+        DownloadStatus(retrySame = true, tryNext = false, success = false)
 
     /** 50MB minimum size */
     const val DOWNLOAD_PARTIAL_MIN_SIZE = 1_048_576L * 50L
@@ -205,7 +205,7 @@ object VideoDownloadManager {
     const val KEY_RESUME_IN_QUEUE = "download_resume_queue_key"
 //    private const val KEY_RESUME_QUEUE_PACKAGES = "download_q_resume"
 
-    val downloadStatus = HashMap<Int, DownloadType>()
+    val downloadStatus: MutableMap<Int, DownloadType> = java.util.concurrent.ConcurrentHashMap()
     val downloadStatusEvent = Event<Pair<Int, DownloadType>>()
     val downloadDeleteEvent = Event<Int>()
     val downloadEvent = Event<Pair<Int, DownloadActionType>>()
@@ -565,7 +565,7 @@ object VideoDownloadManager {
 
         /** Returns the appropriate failed status based on download progress */
         fun failedStatus() = if (this.bytesWritten > DOWNLOAD_PARTIAL_MIN_SIZE)
-            DOWNLOAD_PARTIAL_SUCCESS
+            DOWNLOAD_PARTIAL
         else
             DOWNLOAD_FAILED
 
@@ -605,7 +605,20 @@ object VideoDownloadManager {
             }
         }
 
-        private fun updateFileInfo() {
+        fun finishFile(output: OutputStream, stream: StreamData): Boolean {
+            output.close()
+            if (!completeTransfer(bytesWritten, bytesDownloaded, totalBytes, hlsWrittenProgress, hlsTotal) ||
+                stream.file.lengthOrThrow() != bytesWritten
+            ) {
+                return false
+            }
+            totalBytes = bytesWritten
+            updateFileInfo(completed = true)
+            type = DownloadType.IsDone
+            return true
+        }
+
+        private fun updateFileInfo(completed: Boolean = internalType == DownloadType.IsDone) {
             if (id == null) return
             downloadFileInfoTemplate?.let { template ->
                 /** This looks strange, but fixes an issue where we do an instant retry, and it fails immediately,
@@ -634,6 +647,7 @@ object VideoDownloadManager {
                     template.copy(
                         linkHash = linkHash,
                         totalBytes = totalBytesValue,
+                        completed = completed,
                         extraInfo = if (isHLS) hlsWrittenProgress.toString() else null
                     )
                 )
@@ -1228,8 +1242,12 @@ object VideoDownloadManager {
                 return@withContext DOWNLOAD_INVALID_INPUT
             }
 
-            metadata.type = DownloadType.IsDone
-            return@withContext DOWNLOAD_SUCCESS
+            return@withContext if (pendingData.isEmpty() && metadata.finishFile(fileStream, stream)) {
+                DOWNLOAD_SUCCESS
+            } else {
+                metadata.type = DownloadType.IsFailed
+                metadata.failedStatus()
+            }
         } catch (e: IOException) {
             // some sort of IO error, this should not happened
             // we just rethrow it
@@ -1446,8 +1464,12 @@ object VideoDownloadManager {
                 return@withContext DOWNLOAD_STOPPED
             }
 
-            metadata.type = DownloadType.IsDone
-            return@withContext DOWNLOAD_SUCCESS
+            return@withContext if (pendingData.isEmpty() && metadata.finishFile(fileStream, stream)) {
+                DOWNLOAD_SUCCESS
+            } else {
+                metadata.type = DownloadType.IsFailed
+                metadata.failedStatus()
+            }
         } catch (t: Throwable) {
             logError(t)
             metadata.type = DownloadType.IsFailed
@@ -1562,10 +1584,13 @@ object VideoDownloadManager {
                 return null
             }
 
+            val length = file.lengthOrThrow()
+            val uri = file.uriOrThrow()
+            val local = uri.scheme == "content" || uri.scheme == "file" ||
+                (uri.scheme == null && uri.path?.startsWith("/") == true)
             return DownloadedFileInfoResult(
-                file.lengthOrThrow(),
-                info.totalBytes,
-                file.uriOrThrow()
+                length, info.totalBytes, uri,
+                local && completeLocalFile(length, info.totalBytes, info.completed)
             )
         } catch (e: Exception) {
             logError(e)
@@ -1698,8 +1723,8 @@ object VideoDownloadManager {
             removeKey(KEY_RESUME_IN_QUEUE, downloadQueueWrapper.id.toString())
             val id = downloadQueueWrapper.id
 
-            // Delete subtitles on cancel
-            safe {
+            // A failed transfer can resume with its existing subtitles.
+            if (status == DownloadType.IsStopped) safe {
                 val info = context.getKey<DownloadedFileInfo>(KEY_DOWNLOAD_INFO, id.toString())
                 if (info != null) {
                     deleteMatchingSubtitles(context, info)

@@ -202,7 +202,7 @@ open class PieFetchButton(context: Context, attributeSet: AttributeSet) :
 
                 currentMetaData.apply {
                     // DON'T RESUME A DOWNLOADED FILE lastState != VideoDownloadManager.DownloadType.IsDone &&
-                    if (progressPercentage < 98) {
+                    if (status != DownloadStatusTell.IsDone) {
                         list.add(
                             if (status == VideoDownloadManager.DownloadType.IsDownloading)
                                 Pair(DOWNLOAD_ACTION_PAUSE_DOWNLOAD, R.string.popup_pause_download)
@@ -339,7 +339,7 @@ open class PieFetchButton(context: Context, attributeSet: AttributeSet) :
         }
 
         val isDone =
-            newStatus == DownloadStatusTell.IsDone || (metadata.downloadedLength > 1024 && metadata.downloadedLength + 1024 >= metadata.totalLength)
+            newStatus == DownloadStatusTell.IsDone
 
         if (isDone)
             setStatus(DownloadStatusTell.IsDone)

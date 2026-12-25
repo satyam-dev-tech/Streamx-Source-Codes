@@ -35,6 +35,7 @@ import com.lagradost.cloudstream3.utils.DataStoreHelper.getAllResumeStateIds
 import com.lagradost.cloudstream3.utils.DataStoreHelper.getLastWatched
 import com.lagradost.cloudstream3.utils.ResourceLiveData
 import com.lagradost.cloudstream3.utils.downloader.DownloadObjects
+import com.lagradost.cloudstream3.utils.downloader.VideoDownloadManager.KEY_DOWNLOAD_INFO
 import com.lagradost.cloudstream3.utils.downloader.DownloadQueueManager
 import com.lagradost.cloudstream3.utils.downloader.VideoDownloadManager.deleteFilesAndUpdateSettings
 import com.lagradost.cloudstream3.utils.downloader.VideoDownloadManager.downloadDeleteEvent
@@ -190,7 +191,7 @@ class DownloadViewModel : ViewModel() {
                     val downloads = totalDownloads[header.id] ?: 0
                     val bytes = totalBytesUsedByChild[header.id] ?: 0
 
-                    if ( (downloads <= 0 || bytes <= 0) && !resumeWatchingIds.contains(header.id) ) {
+                    if ( downloads <= 0 && !resumeWatchingIds.contains(header.id) ) {
                         Log.i(TAG, "Removing download header key: ${header.id}")
                         val oldPAth = getFolderName(DOWNLOAD_HEADER_CACHE, header.id.toString())
                         val newPath =
@@ -242,6 +243,7 @@ class DownloadViewModel : ViewModel() {
                 cached,
                 downloadStats.totalBytesUsedByChild,
                 downloadStats.currentBytesUsedByChild,
+                downloadStats.completedIds,
                 downloadStats.totalDownloads
             )
         }
@@ -279,6 +281,7 @@ class DownloadViewModel : ViewModel() {
         val currentBytesUsedByChild: Map<Int, Long>,
         val totalDownloads: Map<Int, Int>,
         /** Parent ID to child ID. Keys to be removed. */
+        val completedIds: Set<Int>,
         val redundantDownloads: List<Pair<Int, Int>>
     )
 
@@ -292,12 +295,20 @@ class DownloadViewModel : ViewModel() {
         val currentBytesUsedByChild = mutableMapOf<Int, Long>()
         // parentId : downloadsCount
         val totalDownloads = mutableMapOf<Int, Int>()
+        val completedIds = mutableSetOf<Int>()
         val redundantDownloads = mutableListOf<Pair<Int, Int>>()
 
         children.forEach { child ->
             val childFile = getDownloadFileInfo(context, child.id)
 
             if (childFile == null) {
+                // Unmounted storage or a revoked grant must not erase library metadata.
+                val saved = context.getKey<DownloadObjects.DownloadedFileInfo>(KEY_DOWNLOAD_INFO, child.id.toString())
+                if (saved != null) {
+                    totalBytesUsedByChild.merge(child.parentId, saved.totalBytes.coerceAtLeast(0L), Long::plus)
+                    totalDownloads.merge(child.parentId, 1, Int::plus)
+                    return@forEach
+                }
                 // It may not be a redundant child if something is currently downloading.
                 // DOWNLOAD_EPISODE_CACHE gets created before KEY_DOWNLOAD_INFO in the downloader
                 // leading to valid situations where getDownloadFileInfo is null, but we do not want to remove DOWNLOAD_EPISODE_CACHE
@@ -306,7 +317,7 @@ class DownloadViewModel : ViewModel() {
                 }
                 return@forEach
             }
-            if (childFile.fileLength <= 1) return@forEach
+            if (childFile.complete) completedIds.add(child.id)
 
             val len = childFile.totalBytes
             val flen = childFile.fileLength
@@ -319,6 +330,7 @@ class DownloadViewModel : ViewModel() {
             totalBytesUsedByChild,
             currentBytesUsedByChild,
             totalDownloads,
+            completedIds,
             redundantDownloads
         )
     }
@@ -328,6 +340,7 @@ class DownloadViewModel : ViewModel() {
         cached: List<DownloadObjects.DownloadHeaderCached>,
         totalBytesUsedByChild: Map<Int, Long>,
         currentBytesUsedByChild: Map<Int, Long>,
+        completedIds: Set<Int>,
         totalDownloads: Map<Int, Int>
     ): List<VisualDownloadCached.Header> {
         return cached.mapNotNull {
@@ -335,7 +348,7 @@ class DownloadViewModel : ViewModel() {
             val bytes = totalBytesUsedByChild[it.id] ?: 0
             val currentBytes = currentBytesUsedByChild[it.id] ?: 0
 
-            if (bytes <= 0 || downloads <= 0) {
+            if (downloads <= 0) {
                 return@mapNotNull null
             }
 
@@ -351,6 +364,7 @@ class DownloadViewModel : ViewModel() {
                 totalBytes = bytes,
                 data = it,
                 child = movieEpisode,
+                complete = movieEpisode != null && movieEpisode.id in completedIds,
                 currentOngoingDownloads = 0,
                 totalDownloads = downloads,
                 isSelected = isSelected,
@@ -377,10 +391,11 @@ class DownloadViewModel : ViewModel() {
                 context.getKey<DownloadObjects.DownloadEpisodeCached>(key)
             }.mapNotNull {
                 val isSelected = selectedItemIds.value?.contains(it.id) ?: false
-                val info = getDownloadFileInfo(context, it.id) ?: return@mapNotNull null
+                val info = getDownloadFileInfo(context, it.id)
                 VisualDownloadCached.Child(
-                    currentBytes = info.fileLength,
-                    totalBytes = info.totalBytes,
+                    currentBytes = info?.fileLength ?: 0L,
+                    complete = info?.complete == true,
+                    totalBytes = info?.totalBytes ?: 0L,
                     isSelected = isSelected,
                     data = it,
                 )

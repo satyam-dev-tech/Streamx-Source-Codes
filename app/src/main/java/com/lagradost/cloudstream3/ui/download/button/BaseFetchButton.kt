@@ -81,12 +81,12 @@ abstract class BaseFetchButton(context: Context, attributeSet: AttributeSet) :
         ioSafe {
             val savedData = VideoDownloadManager.getDownloadFileInfo(appContext, id)
             mainWork {
-                if (savedData != null) {
+                if (savedData != null && persistentId == id) {
                     val downloadedBytes = savedData.fileLength
                     val totalBytes = savedData.totalBytes
 
                     setProgress(downloadedBytes, totalBytes)
-                    applyMetaData(id, downloadedBytes, totalBytes)
+                    applyMetaData(id, downloadedBytes, totalBytes, savedData.complete)
                 }
             }
         }
@@ -94,16 +94,15 @@ abstract class BaseFetchButton(context: Context, attributeSet: AttributeSet) :
 
     abstract fun setStatus(status: VideoDownloadManager.DownloadType?)
 
-    fun getStatus(id: Int, downloadedBytes: Long, totalBytes: Long): DownloadStatusTell {
-        // some extra padding for just in case
+    fun getStatus(id: Int, downloadedBytes: Long, totalBytes: Long, complete: Boolean = false): DownloadStatusTell {
         return VideoDownloadManager.downloadStatus[id]
-            ?: if (downloadedBytes > 1024L && downloadedBytes + 1024L >= totalBytes) {
+            ?: if (complete && downloadedBytes > 0L && downloadedBytes == totalBytes) {
                 DownloadStatusTell.IsDone
             } else DownloadStatusTell.IsPaused
     }
 
-    fun applyMetaData(id: Int, downloadedBytes: Long, totalBytes: Long) {
-        val status = getStatus(id, downloadedBytes, totalBytes)
+    fun applyMetaData(id: Int, downloadedBytes: Long, totalBytes: Long, complete: Boolean = false) {
+        val status = getStatus(id, downloadedBytes, totalBytes, complete)
 
         currentMetaData.apply {
             this.id = id

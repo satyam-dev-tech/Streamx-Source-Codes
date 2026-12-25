@@ -35,7 +35,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
@@ -932,7 +932,7 @@ class CS3IPlayer : IPlayer {
         private fun Context.createOfflineSource(): DataSource.Factory {
             return DefaultDataSource.Factory(
                 this,
-                DefaultHttpDataSource.Factory().setUserAgent(USER_AGENT)
+                FileDataSource.Factory()
             )
         }
 
@@ -1181,8 +1181,8 @@ class CS3IPlayer : IPlayer {
         audioSources: List<MediaSource> = emptyList(),
         bandwidth: DefaultBandwidthMeter,
     ): ExoPlayer {
-        val network = streamNetwork(context)
-        val profile = streamBuffer(network.cellular || network.metered, videoBufferMs)
+        val mobile = onlineSource != null && streamNetwork(context).let { it.cellular || it.metered }
+        val profile = streamBuffer(mobile, videoBufferMs)
         val policy = StreamLoadErrorPolicy()
         val exoPlayerBuilder =
             ExoPlayer.Builder(context)
@@ -1380,7 +1380,7 @@ class CS3IPlayer : IPlayer {
                         )
                         // Keep more of the byte budget available for forward buffering on mobile.
                         .setBackBuffer(
-                            if (onlineSource != null && (network.metered || network.cellular)) 10_000 else 30_000,
+                            if (mobile) 10_000 else 30_000,
                             true
                         )
                         .apply {
@@ -1423,7 +1423,7 @@ class CS3IPlayer : IPlayer {
         val defaultMediaSourceFactory = if (dataSourceFactory != null) {
             DefaultMediaSourceFactory(dataSourceFactory, extractorFactor).setLoadErrorHandlingPolicy(policy)
         } else {
-            DefaultMediaSourceFactory(context, extractorFactor)
+            DefaultMediaSourceFactory(context.createOfflineSource(), extractorFactor)
         }
 
         // If there is only one item then treat it as normal, if multiple: concatenate the items.
@@ -1541,7 +1541,7 @@ class CS3IPlayer : IPlayer {
         Log.i(TAG, "loadExo")
         val settingsManager = PreferenceManager.getDefaultSharedPreferences(context)
         val maxVideoHeight = settingsManager.getInt(
-            context.getString(if (context.isUsingMobileData()) R.string.quality_pref_mobile_data_key else R.string.quality_pref_key),
+            context.getString(if (onlineSource != null && context.isUsingMobileData()) R.string.quality_pref_mobile_data_key else R.string.quality_pref_key),
             Int.MAX_VALUE
         )
         val settings = AppSettings(context)
@@ -1868,15 +1868,17 @@ class CS3IPlayer : IPlayer {
     private fun loadOfflinePlayer(context: Context, data: ExtractorUri) {
         Log.i(TAG, "loadOfflinePlayer")
         try {
+            currentLink = null
             currentDownloadedFile = data
 
-            val mediaItem = getMediaItem(MimeTypes.VIDEO_MP4, data.uri)
+            val mediaItem = MediaItem.fromUri(data.uri)
             val offlineSourceFactory = context.createOfflineSource()
 
             val (subSources, activeSubtitles) = getSubSources(
                 offlineSourceFactory = offlineSourceFactory,
                 subHelper = subtitleHelper,
                 interceptor = null,
+                localOnly = true,
             )
 
             subtitleHelper.setActiveSubtitles(activeSubtitles.toSet())
@@ -1891,6 +1893,7 @@ class CS3IPlayer : IPlayer {
         offlineSourceFactory: DataSource.Factory?,
         subHelper: PlayerSubtitleHelper,
         interceptor: Interceptor?,
+        localOnly: Boolean = false,
     ): Pair<List<SingleSampleMediaSource>, List<SubtitleData>> {
         val activeSubtitles = ArrayList<SubtitleData>()
         val subSources = subHelper.getAllSubtitles().mapNotNull { sub ->
@@ -1912,6 +1915,7 @@ class CS3IPlayer : IPlayer {
                 }
 
                 SubtitleOrigin.URL -> {
+                    if (localOnly) return@mapNotNull null
                     val dataSourceFactory = createOnlineSource(sub.headers, interceptor)
                     activeSubtitles.add(sub)
                     SingleSampleMediaSource.Factory(dataSourceFactory)
@@ -2064,6 +2068,7 @@ class CS3IPlayer : IPlayer {
                 }
             }
 
+            currentDownloadedFile = null
             currentLink = link
 
             if (ignoreSSL) {

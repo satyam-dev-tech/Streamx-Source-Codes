@@ -1,6 +1,11 @@
 package com.lagradost.cloudstream3.ui.download
 
 import android.content.DialogInterface
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.net.Uri
 import androidx.appcompat.app.AlertDialog
 import com.google.android.material.snackbar.Snackbar
@@ -24,6 +29,19 @@ import com.lagradost.cloudstream3.utils.downloader.VideoDownloadManager
 import kotlinx.coroutines.MainScope
 
 object DownloadButtonSetup {
+    /** Match both ids so a similarly named title or another episode can never be substituted. */
+    fun openSavedEpisode(parentId: Int?, id: Int): Boolean {
+        if (parentId == null) return false
+        val episode = getKey<DownloadObjects.DownloadEpisodeCached>(
+            "$DOWNLOAD_EPISODE_CACHE/$parentId", id.toString()
+        ) ?: return false
+        if (episode.id != id || episode.parentId != parentId) return false
+        getKey<DownloadObjects.DownloadedFileInfo>(VideoDownloadManager.KEY_DOWNLOAD_INFO, id.toString())
+            ?: return false
+        handleDownloadClick(DownloadClickEvent(DOWNLOAD_ACTION_PLAY_FILE, episode))
+        return true
+    }
+
     fun handleDownloadClick(click: DownloadClickEvent) {
         val id = click.data.id
         when (click.action) {
@@ -116,54 +134,79 @@ object DownloadButtonSetup {
             }
 
             DOWNLOAD_ACTION_PLAY_FILE -> {
-                activity?.let { act ->
-                    val parent = getKey<DownloadObjects.DownloadHeaderCached>(
-                        DOWNLOAD_HEADER_CACHE,
-                        click.data.parentId.toString()
-                    ) ?: return
-
-                    val episodes = getKeys(DOWNLOAD_EPISODE_CACHE)
-                        ?.mapNotNull {
-                            getKey<DownloadObjects.DownloadEpisodeCached>(it)
-                        }
-                        ?.filter { it.parentId == click.data.parentId }
-
-                    val items = mutableListOf<ExtractorUri>()
-                    val allRelevantEpisodes =
-                        episodes?.sortedWith(compareBy<DownloadObjects.DownloadEpisodeCached> {
-                            it.season ?: 0
-                        }.thenBy { it.episode })
-
-                    allRelevantEpisodes?.forEach {
-                        val keyInfo = getKey<DownloadObjects.DownloadedFileInfo>(
-                            VideoDownloadManager.KEY_DOWNLOAD_INFO,
-                            it.id.toString()
-                        ) ?: return@forEach
-
-                        items.add(
-                            ExtractorUri(
-                                // We just use a temporary placeholder for the URI,
-                                // it will be updated in generateLinks().
-                                // We just do this for performance since getting
-                                // all paths at once can be quite expensive.
-                                uri = Uri.EMPTY,
-                                id = it.id,
-                                parentId = it.parentId,
-                                name = it.name ?: act.getString(R.string.downloaded_file),
-                                season = it.season,
-                                episode = it.episode,
-                                headerName = parent.name,
-                                tvType = parent.type,
-                                basePath = keyInfo.basePath,
-                                displayName = keyInfo.displayName,
-                                relativePath = keyInfo.relativePath,
-                            )
-                        )
+                val act = activity ?: return
+                val owner = act as? LifecycleOwner ?: return
+                owner.lifecycleScope.launch {
+                    val info = withContext(Dispatchers.IO) {
+                        VideoDownloadManager.getDownloadFileInfo(act, id)
                     }
+                    if (activity !== act || act.isFinishing) return@launch
+                    if (info == null || !info.complete) {
+                        val progress = if (info != null && info.totalBytes > info.fileLength) {
+                            act.getString(R.string.streamx_download_partial,
+                                (100.0 * info.fileLength / info.totalBytes).toInt())
+                        } else act.getString(R.string.streamx_offline_file_missing)
+                        val dialog = AlertDialog.Builder(act).setMessage(progress)
+                            .setNegativeButton(android.R.string.cancel, null)
+                        if (info != null && VideoDownloadManager.getDownloadResumePackage(act, id) != null &&
+                            VideoDownloadManager.downloadStatus[id] != VideoDownloadManager.DownloadType.IsDownloading) {
+                            dialog.setPositiveButton(R.string.popup_resume_download) { _, _ ->
+                                handleDownloadClick(click.copy(action = DOWNLOAD_ACTION_RESUME_DOWNLOAD))
+                            }
+                        }
+                        dialog.show()
+                        return@launch
+                    }
+                    val items = withContext(Dispatchers.IO) {
+                        val parent = getKey<DownloadObjects.DownloadHeaderCached>(
+                            DOWNLOAD_HEADER_CACHE,
+                            click.data.parentId.toString()
+                        )
+
+                        val episodes = getKeys("$DOWNLOAD_EPISODE_CACHE/${click.data.parentId}")
+                            ?.mapNotNull {
+                                getKey<DownloadObjects.DownloadEpisodeCached>(it)
+                            }
+                            ?.filter { it.parentId == click.data.parentId }
+                            .orEmpty().plus(click.data).distinctBy { it.id }
+
+                        val items = mutableListOf<ExtractorUri>()
+                        val allRelevantEpisodes =
+                            episodes.sortedWith(compareBy<DownloadObjects.DownloadEpisodeCached> {
+                                it.season ?: 0
+                            }.thenBy { it.episode })
+
+                        allRelevantEpisodes.forEach {
+                            val keyInfo = getKey<DownloadObjects.DownloadedFileInfo>(
+                                VideoDownloadManager.KEY_DOWNLOAD_INFO,
+                                it.id.toString()
+                            ) ?: return@forEach
+
+                            if (it.id != id && keyInfo.completed == false) return@forEach
+                            items.add(
+                                ExtractorUri(
+                                    // Resolve subsequent episodes lazily when the user advances.
+                                    uri = if (it.id == id) info.path else Uri.EMPTY,
+                                    id = it.id,
+                                    parentId = it.parentId,
+                                    name = it.name ?: act.getString(R.string.downloaded_file),
+                                    season = it.season,
+                                    episode = it.episode,
+                                    headerName = parent?.name,
+                                    tvType = parent?.type,
+                                    basePath = keyInfo.basePath,
+                                    displayName = keyInfo.displayName,
+                                    relativePath = keyInfo.relativePath,
+                                )
+                            )
+                        }
+                        items
+                    }
+                    if (activity !== act || act.isFinishing) return@launch
                     val index = items.indexOfFirst { it.id == id }
                     if (index < 0) {
                         showSnackbar(act, R.string.streamx_offline_file_missing, Snackbar.LENGTH_LONG)
-                        return
+                        return@launch
                     }
                     act.navigate(
                         R.id.global_to_navigation_player, GeneratorPlayer.newInstance(

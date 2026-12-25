@@ -159,6 +159,7 @@ object DownloadObjects {
         @JsonProperty("basePath") @SerialName("basePath") val basePath: String? = null, // null is for legacy downloads. See getBasePath()
         // Hash of the link associated with this DownloadFile, used so not override old data in the DownloadedFileInfo
         @JsonProperty("linkHash") @SerialName("linkHash") val linkHash: Int? = null,
+        @JsonProperty("completed") @SerialName("completed") val completed: Boolean? = null,
     )
 
     @Serializable
@@ -169,6 +170,7 @@ object DownloadObjects {
         @JsonProperty("path") @SerialName("path")
         @Serializable(with = UriSerializer::class)
         val path: Uri,
+        val complete: Boolean = false,
     )
 
     @Serializable
