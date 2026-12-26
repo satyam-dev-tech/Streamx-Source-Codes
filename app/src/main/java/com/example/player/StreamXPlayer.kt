@@ -122,15 +122,16 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.model.Episode
@@ -255,17 +256,9 @@ private fun buildDataSourceFactory(context: Context, source: StreamSource): Data
         .setUserAgent(userAgent)
         .setDefaultRequestProperties(defaultHeaders)
 
-    val upstreamFactory = DefaultDataSource.Factory(context, okHttpFactory)
-
-    return try {
-        val cache = StreamXNetwork.getVideoCache(context)
-        CacheDataSource.Factory()
-            .setCache(cache)
-            .setUpstreamDataSourceFactory(upstreamFactory)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-    } catch (_: Throwable) {
-        upstreamFactory
-    }
+    // Direct OkHttpDataSource (no SimpleCache wrapper) guarantees clean HTTP Range seeks on signed
+    // 4K/1080p MP4/MKV/redirecting URLs without cache-key/length mismatches resetting playback to 0:00.
+    return DefaultDataSource.Factory(context, okHttpFactory)
 }
 
 /**
@@ -400,6 +393,8 @@ fun StreamXPlayerScreen(
             .build()
             .apply {
                 volume = 1.0f
+                // CLOSEST_SYNC avoids decoding from far-away keyframes on 4K HEVC/H.264 seeks.
+                setSeekParameters(SeekParameters.CLOSEST_SYNC)
                 trackSelectionParameters = trackSelectionParameters
                     .buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
@@ -420,6 +415,10 @@ fun StreamXPlayerScreen(
             val dataSourceFactory = buildDataSourceFactory(context, source)
             val mediaItem = buildMedia3Item(source)
             val errorPolicy = DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 6)
+            val extractorsFactory = DefaultExtractorsFactory()
+                .setConstantBitrateSeekingEnabled(true)
+                .setConstantBitrateSeekingAlwaysEnabled(true)
+                .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES)
             val lower = source.url.lowercase()
             val fmt = source.format.lowercase()
             val mediaSource = when {
@@ -435,12 +434,14 @@ fun StreamXPlayerScreen(
                         .createMediaSource(mediaItem)
                 }
                 else -> {
-                    DefaultMediaSourceFactory(dataSourceFactory)
+                    DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
                         .setLoadErrorHandlingPolicy(errorPolicy)
                         .createMediaSource(mediaItem)
                 }
             }
-            exoPlayer.setMediaSource(mediaSource, seekPosMs.coerceAtLeast(0L))
+            val safeStartMs = seekPosMs.coerceAtLeast(0L)
+            exoPlayer.setMediaSource(mediaSource, safeStartMs)
+            exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
             exoPlayer.setPlaybackSpeed(currentSpeed)
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
@@ -462,7 +463,7 @@ fun StreamXPlayerScreen(
         if (current != null) attemptedIds.add(current.url)
         val next = pickBestSource(liveSources)
         if (next != null) {
-            val resumeAt = exoPlayer.currentPosition.coerceAtLeast(currentPositionMs)
+            val resumeAt = maxOf(exoPlayer.currentPosition, currentPositionMs, sliderDragMs).coerceAtLeast(0L)
             StreamXPlayerLogger.logFallback(current?.id ?: "none", next.id, reason)
             showGesture("Switching to ${next.quality}…", Icons.Default.Refresh)
             loadSource(next, resumeAt)
@@ -652,6 +653,7 @@ fun StreamXPlayerScreen(
                 val dur = exoPlayer.duration.coerceAtLeast(0L)
                 val buf = exoPlayer.bufferedPosition.coerceAtLeast(0L)
                 currentPositionMs = pos
+                sliderDragMs = pos
                 totalDurationMs = dur
                 bufferedPositionMs = buf
                 if (dur > 0L) onPositionUpdate(pos, dur)

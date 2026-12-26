@@ -173,21 +173,16 @@ fun IosSegmentedControl(
         }
     }
 
+    val pillShape = remember { RoundedCornerShape(20.dp) }
+    val thumbShape = remember { RoundedCornerShape(17.dp) }
     val pillGradient = remember(thumbColor) {
         Brush.verticalGradient(
-            listOf(
-                Color.White.copy(alpha = 0.34f),
-                thumbColor.copy(alpha = 0.24f)
-            )
+            listOf(Color(0x38FFFFFF), Color(0x20FFFFFF))
         )
     }
     val pillBorder = remember {
         Brush.verticalGradient(
-            listOf(
-                Color.White.copy(alpha = 0.58f),
-                Color.White.copy(alpha = 0.12f),
-                Color.White.copy(alpha = 0.26f)
-            )
+            listOf(Color(0x4DFFFFFF), Color(0x12FFFFFF), Color(0x22FFFFFF))
         )
     }
 
@@ -195,26 +190,9 @@ fun IosSegmentedControl(
         modifier = modifier
             .fillMaxWidth()
             .height(40.dp)
-            .graphicsLayer {
-                val s = 1f + swellAnim.value * 0.02f
-                scaleX = s
-                scaleY = s
-            }
-            .clip(RoundedCornerShape(20.dp))
-            .background(containerColor)
-            .drawBehind {
-                val s = swellAnim.value
-                if (s > 0.01f) {
-                    val slotW = size.width / items.size
-                    val cx = (lensAnim.value + 0.5f) * slotW
-                    drawCircle(
-                        color = Color.White.copy(alpha = s * 0.14f),
-                        radius = size.height * 1.15f,
-                        center = Offset(cx, size.height * 0.5f)
-                    )
-                }
-            }
-            .border(0.6.dp, Color(0x28FFFFFF), RoundedCornerShape(20.dp))
+            .clip(pillShape)
+            .background(Color(0xEB1C1C1E))
+            .border(0.6.dp, Color(0x24FFFFFF), pillShape)
             .pointerInput(items.size) {
                 val padPx = with(density) { 3.dp.toPx() }
                 awaitEachGesture {
@@ -226,16 +204,19 @@ fun IosSegmentedControl(
                         (((x - padPx) / slotW) - 0.5f).coerceIn(0f, lastIndexF)
 
                     isDraggingRef[0] = true
-                    var lastSlot = xToFraction(down.position.x).roundToInt().coerceIn(0, items.lastIndex)
-                    val initialFrac = xToFraction(down.position.x)
-                    scope.launch { lensAnim.snapTo(initialFrac) }
-                    scope.launch { swellAnim.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = 500f)) }
+                    var hasDragged = false
+                    val startX = down.position.x
+                    var lastSlot = xToFraction(startX).roundToInt().coerceIn(0, items.lastIndex)
 
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id }
                         if (change == null || !change.pressed) {
-                            val targetSlot = lensAnim.value.roundToInt().coerceIn(0, items.lastIndex)
+                            val targetSlot = if (hasDragged) {
+                                lensAnim.value.roundToInt().coerceIn(0, items.lastIndex)
+                            } else {
+                                xToFraction(startX).roundToInt().coerceIn(0, items.lastIndex)
+                            }
                             isDraggingRef[0] = false
                             if (targetSlot != currentSafeIndex) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -244,26 +225,33 @@ fun IosSegmentedControl(
                             scope.launch {
                                 lensAnim.animateTo(
                                     targetSlot.toFloat(),
-                                    spring(dampingRatio = 0.62f, stiffness = 420f)
+                                    spring(dampingRatio = 0.78f, stiffness = 460f)
                                 )
                             }
-                            scope.launch { swellAnim.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f)) }
-                            scope.launch { stretchAnim.animateTo(0f, spring(dampingRatio = 0.6f, stiffness = 420f)) }
+                            scope.launch { swellAnim.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 440f)) }
+                            scope.launch { stretchAnim.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 440f)) }
                             break
                         }
 
-                        val dx = change.positionChange().x
-                        val nextFrac = xToFraction(change.position.x)
-                        val stretch = (abs(dx) / 55f).coerceIn(0f, 0.18f)
-                        scope.launch { lensAnim.snapTo(nextFrac) }
-                        scope.launch { stretchAnim.snapTo(stretch) }
-
-                        val hovered = nextFrac.roundToInt().coerceIn(0, items.lastIndex)
-                        if (hovered != lastSlot) {
-                            lastSlot = hovered
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val totalMove = abs(change.position.x - startX)
+                        if (!hasDragged && totalMove > 8f) {
+                            hasDragged = true
+                            scope.launch { swellAnim.animateTo(1f, spring(dampingRatio = 0.75f, stiffness = 500f)) }
                         }
-                        change.consume()
+                        if (hasDragged) {
+                            val dx = change.positionChange().x
+                            val nextFrac = xToFraction(change.position.x)
+                            val stretch = (abs(dx) / 75f).coerceIn(0f, 0.06f)
+                            scope.launch { lensAnim.snapTo(nextFrac) }
+                            scope.launch { stretchAnim.snapTo(stretch) }
+
+                            val hovered = nextFrac.roundToInt().coerceIn(0, items.lastIndex)
+                            if (hovered != lastSlot) {
+                                lastSlot = hovered
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            change.consume()
+                        }
                     }
                 }
             }
@@ -272,19 +260,19 @@ fun IosSegmentedControl(
         val segmentWidth = maxWidth / items.size
         val segmentWidthPx = with(density) { segmentWidth.toPx() }
 
-        // Watery Liquid Glass sliding thumb (GPU-only translationX/scaleX/scaleY!)
+        // Clean inner glass pill slider — zero extra shadow, zero clipped edges!
         Box(
             modifier = Modifier
                 .width(segmentWidth)
                 .fillMaxHeight()
                 .graphicsLayer {
                     translationX = lensAnim.value * segmentWidthPx
-                    scaleX = 1f + swellAnim.value * 0.06f + stretchAnim.value
-                    scaleY = 1f + swellAnim.value * 0.12f
+                    scaleX = 1f + swellAnim.value * 0.02f + stretchAnim.value
+                    scaleY = 1f + swellAnim.value * 0.02f
                 }
-                .clip(RoundedCornerShape(17.dp))
+                .clip(thumbShape)
                 .background(pillGradient)
-                .border(0.6.dp, pillBorder, RoundedCornerShape(17.dp))
+                .border(0.5.dp, pillBorder, thumbShape)
         )
 
         Row(modifier = Modifier.fillMaxSize()) {

@@ -49,37 +49,39 @@ jobs:
       - name: Build Debug APK
         run: |
           gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
-          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v3.8.0-ZeroBuffer-Liquid120FPS.apk
-          ls -lh StreamX-v3.8.0-ZeroBuffer-Liquid120FPS.apk
+          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v3.9.0-SeekFix-CleanNav.apk
+          ls -lh StreamX-v3.9.0-SeekFix-CleanNav.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v3.8.0-ZeroBuffer-Liquid120FPS-apk
-          path: StreamX-v3.8.0-ZeroBuffer-Liquid120FPS.apk
+          name: StreamX-v3.9.0-SeekFix-CleanNav-apk
+          path: StreamX-v3.9.0-SeekFix-CleanNav.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v3.8.0-zero-buffer-liquid-120fps"
-          SIZE=$(du -h StreamX-v3.8.0-ZeroBuffer-Liquid120FPS.apk | cut -f1)
+          TAG="v3.9.0-seek-and-clean-nav"
+          SIZE=$(du -h StreamX-v3.9.0-SeekFix-CleanNav.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v3.8.0-ZeroBuffer-Liquid120FPS.apk --clobber
+            gh release upload "$TAG" StreamX-v3.9.0-SeekFix-CleanNav.apk --clobber
           else
-            gh release create "$TAG" StreamX-v3.8.0-ZeroBuffer-Liquid120FPS.apk \
+            gh release create "$TAG" StreamX-v3.9.0-SeekFix-CleanNav.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v3.8.0 — Buffering Fix & Zero-Lag 120 FPS Liquid Glass Nav" \
-              --notes "### Fixed & Upgraded
-          - **Fixed 4K / 1080p stream buffering on strong internet:**
-            - Dedicated isolated HTTP/1.1 \`streamClient\` (never starved by background downloads, immune to HTTP/2 CDN stalls)
-            - **250 MB LRU Media3 \`SimpleCache\`** disk streaming cache for smooth playback and instant seeking
-            - Upgraded \`DefaultLoadControl\` (**30s min / 120s max / 150 MB buffer budget / 30s back-buffer**)
-            - Chunkless HLS preparation + automatic 6-retry \`DefaultLoadErrorHandlingPolicy\`
-          - **Draggable Upper Nav Bar (\`IosSegmentedControl\`):** Press, hold & drag across Home, Library, and Extensions tabs with watery stretch, sheen glow, and haptic ticks
-          - **Zero-Lag 120 FPS Bottom & Upper Liquid Glass Nav Bars:** Rebuilt with deferred GPU-only \`Animatable\` reads inside \`graphicsLayer\`/\`drawBehind\` — **0 recompositions/frame**, static shadow layer, zero per-frame allocations
-          - Includes all v3.7.0 fixes (FFmpeg audio-first + 5.1/7.1 stereo downmixer, minimal zero-shiver seekbar, dynamic homepage ambient lighting)
+              --title "StreamX v3.9.0 — Seek Fix & Clean Shadow-Free Nav Bars" \
+              --notes "### Fixed
+          - **Fixed 4K / 1080p seek jumping back to 0:00:**
+            - Removed \`CacheDataSource\` (\`SimpleCache\`) wrapper around remote URLs so HTTP \`Range\` seeks hit the CDN cleanly without cache-key/length mismatches resetting playback to start
+            - Enabled \`DefaultExtractorsFactory\` constant-bitrate seeking + \`FLAG_ALLOW_NON_IDR_KEYFRAMES\` for MKV/MP4/TS streams
+            - Set \`SeekParameters.CLOSEST_SYNC\` for fast, reliable 4K HEVC/H.264 scrubbing
+            - Synced seek target timestamps properly so fallback/retries never jump to 0:00 or stale future times
+          - **Fixed bottom & upper navigation bar extra shadows and layout:**
+            - Removed empty-box \`.shadow()\` artifact & harsh \`drawCircle()\` blobs on both bars
+            - Solid dark frosted glass capsule with crisp single specular rim, zero clipping on outer edges
+            - Smooth tap + hold-to-drag at 120 FPS with 0 Compose recompositions per frame
+          - Includes all previous upgrades (FFmpeg audio-first + 5.1/7.1 downmix, HTTP/1.1 isolated \`streamClient\`, 150 MB 4K buffer, minimal zero-shiver seekbar, Skip Loading, dynamic homepage ambient lighting)
           - APK Size: \`$SIZE\`"
           fi
