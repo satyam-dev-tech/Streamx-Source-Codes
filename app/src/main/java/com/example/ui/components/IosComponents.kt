@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -8,6 +9,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -32,22 +36,34 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import com.example.ui.motion.IosMotion
 import com.example.ui.motion.iosPressable
 import com.example.ui.theme.IosGlassBorderBrush
@@ -119,7 +135,10 @@ fun IosBackButton(
 }
 
 /**
- * Sliding pill segmented control modeled after UISegmentedControl at 120 Hz.
+ * Zero-recomposition 120 FPS iOS 26 Liquid Glass Segmented Control (upper nav bar):
+ * - Tap ANY tab OR **press, hold & drag** the glass pill seamlessly across segments
+ * - All motion runs strictly on GPU [graphicsLayer] (0 layout passes, 0 recompositions per frame!)
+ * - Velocity-driven watery stretch & lift with crisp haptic ticks across every boundary
  */
 @Composable
 fun IosSegmentedControl(
@@ -127,70 +146,167 @@ fun IosSegmentedControl(
     selectedIndex: Int,
     onItemSelected: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    containerColor: Color = Color(0xFF1C1C1E),
-    thumbColor: Color = Color(0xFF3A3A3C)
+    containerColor: Color = Color(0xCC1C1C1E),
+    thumbColor: Color = Color(0x40FFFFFF)
 ) {
     if (items.isEmpty()) return
     val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val safeIndex = selectedIndex.coerceIn(0, items.lastIndex)
+    val currentOnSelected by rememberUpdatedState(onItemSelected)
+    val currentSafeIndex by rememberUpdatedState(safeIndex)
+    val lastIndexF = (items.size - 1).toFloat()
+
+    // Pure animation-clock Animatables: read ONLY inside graphicsLayer/drawBehind -> 0 recompositions!
+    val lensAnim = remember { Animatable(safeIndex.toFloat()) }
+    val swellAnim = remember { Animatable(0f) }
+    val stretchAnim = remember { Animatable(0f) }
+    val isDraggingRef = remember { booleanArrayOf(false) }
+
+    LaunchedEffect(safeIndex) {
+        if (!isDraggingRef[0]) {
+            lensAnim.animateTo(
+                targetValue = safeIndex.toFloat(),
+                animationSpec = spring(dampingRatio = 0.68f, stiffness = 420f)
+            )
+        }
+    }
+
+    val pillGradient = remember(thumbColor) {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = 0.34f),
+                thumbColor.copy(alpha = 0.24f)
+            )
+        )
+    }
+    val pillBorder = remember {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = 0.58f),
+                Color.White.copy(alpha = 0.12f),
+                Color.White.copy(alpha = 0.26f)
+            )
+        )
+    }
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(38.dp)
-            .clip(RoundedCornerShape(19.dp))
+            .height(40.dp)
+            .graphicsLayer {
+                val s = 1f + swellAnim.value * 0.02f
+                scaleX = s
+                scaleY = s
+            }
+            .clip(RoundedCornerShape(20.dp))
             .background(containerColor)
-            .border(0.5.dp, Color(0x1FFFFFFF), RoundedCornerShape(19.dp))
+            .drawBehind {
+                val s = swellAnim.value
+                if (s > 0.01f) {
+                    val slotW = size.width / items.size
+                    val cx = (lensAnim.value + 0.5f) * slotW
+                    drawCircle(
+                        color = Color.White.copy(alpha = s * 0.14f),
+                        radius = size.height * 1.15f,
+                        center = Offset(cx, size.height * 0.5f)
+                    )
+                }
+            }
+            .border(0.6.dp, Color(0x28FFFFFF), RoundedCornerShape(20.dp))
+            .pointerInput(items.size) {
+                val padPx = with(density) { 3.dp.toPx() }
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val innerW = (size.width - padPx * 2f).coerceAtLeast(1f)
+                    val slotW = innerW / items.size
+
+                    fun xToFraction(x: Float): Float =
+                        (((x - padPx) / slotW) - 0.5f).coerceIn(0f, lastIndexF)
+
+                    isDraggingRef[0] = true
+                    var lastSlot = xToFraction(down.position.x).roundToInt().coerceIn(0, items.lastIndex)
+                    val initialFrac = xToFraction(down.position.x)
+                    scope.launch { lensAnim.snapTo(initialFrac) }
+                    scope.launch { swellAnim.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = 500f)) }
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                        if (change == null || !change.pressed) {
+                            val targetSlot = lensAnim.value.roundToInt().coerceIn(0, items.lastIndex)
+                            isDraggingRef[0] = false
+                            if (targetSlot != currentSafeIndex) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                currentOnSelected(targetSlot)
+                            }
+                            scope.launch {
+                                lensAnim.animateTo(
+                                    targetSlot.toFloat(),
+                                    spring(dampingRatio = 0.62f, stiffness = 420f)
+                                )
+                            }
+                            scope.launch { swellAnim.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f)) }
+                            scope.launch { stretchAnim.animateTo(0f, spring(dampingRatio = 0.6f, stiffness = 420f)) }
+                            break
+                        }
+
+                        val dx = change.positionChange().x
+                        val nextFrac = xToFraction(change.position.x)
+                        val stretch = (abs(dx) / 55f).coerceIn(0f, 0.18f)
+                        scope.launch { lensAnim.snapTo(nextFrac) }
+                        scope.launch { stretchAnim.snapTo(stretch) }
+
+                        val hovered = nextFrac.roundToInt().coerceIn(0, items.lastIndex)
+                        if (hovered != lastSlot) {
+                            lastSlot = hovered
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        change.consume()
+                    }
+                }
+            }
             .padding(3.dp)
     ) {
         val segmentWidth = maxWidth / items.size
-        val indicatorOffset by animateDpAsState(
-            targetValue = segmentWidth * safeIndex,
-            animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f),
-            label = "segmented_indicator_offset"
-        )
+        val segmentWidthPx = with(density) { segmentWidth.toPx() }
 
-        // Sliding glass pill indicator
+        // Watery Liquid Glass sliding thumb (GPU-only translationX/scaleX/scaleY!)
         Box(
             modifier = Modifier
-                .offset(x = indicatorOffset)
                 .width(segmentWidth)
                 .fillMaxHeight()
-                .shadow(4.dp, RoundedCornerShape(16.dp), ambientColor = Color.Black, spotColor = Color.Black)
-                .clip(RoundedCornerShape(16.dp))
-                .background(thumbColor)
-                .border(0.5.dp, Color(0x33FFFFFF), RoundedCornerShape(16.dp))
+                .graphicsLayer {
+                    translationX = lensAnim.value * segmentWidthPx
+                    scaleX = 1f + swellAnim.value * 0.06f + stretchAnim.value
+                    scaleY = 1f + swellAnim.value * 0.12f
+                }
+                .clip(RoundedCornerShape(17.dp))
+                .background(pillGradient)
+                .border(0.6.dp, pillBorder, RoundedCornerShape(17.dp))
         )
 
-        Row(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
+        Row(modifier = Modifier.fillMaxSize()) {
             items.forEachIndexed { index, label ->
-                val isSelected = index == safeIndex
-                val textColor by animateColorAsState(
-                    targetValue = if (isSelected) Color.White else StreamXTextSecondary,
-                    animationSpec = tween(180),
-                    label = "segment_text_color"
-                )
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            if (index != safeIndex) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onItemSelected(index)
-                            }
+                        .graphicsLayer {
+                            val proximity = (1f - abs(lensAnim.value - index)).coerceIn(0f, 1f)
+                            val s = 0.96f + proximity * (0.06f + swellAnim.value * 0.06f)
+                            scaleX = s
+                            scaleY = s
+                            alpha = 0.62f + proximity * 0.38f
                         },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = label,
-                        color = textColor,
+                        color = Color.White,
                         fontSize = 12.5.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         letterSpacing = (-0.1).sp,

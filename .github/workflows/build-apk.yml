@@ -49,34 +49,37 @@ jobs:
       - name: Build Debug APK
         run: |
           gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
-          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v3.7.0-AudioFix-Seekbar-Ambient.apk
-          ls -lh StreamX-v3.7.0-AudioFix-Seekbar-Ambient.apk
+          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v3.8.0-ZeroBuffer-Liquid120FPS.apk
+          ls -lh StreamX-v3.8.0-ZeroBuffer-Liquid120FPS.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v3.7.0-AudioFix-Seekbar-Ambient-apk
-          path: StreamX-v3.7.0-AudioFix-Seekbar-Ambient.apk
+          name: StreamX-v3.8.0-ZeroBuffer-Liquid120FPS-apk
+          path: StreamX-v3.8.0-ZeroBuffer-Liquid120FPS.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v3.7.0-audio-seekbar-ambient"
-          SIZE=$(du -h StreamX-v3.7.0-AudioFix-Seekbar-Ambient.apk | cut -f1)
+          TAG="v3.8.0-zero-buffer-liquid-120fps"
+          SIZE=$(du -h StreamX-v3.8.0-ZeroBuffer-Liquid120FPS.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v3.7.0-AudioFix-Seekbar-Ambient.apk --clobber
+            gh release upload "$TAG" StreamX-v3.8.0-ZeroBuffer-Liquid120FPS.apk --clobber
           else
-            gh release create "$TAG" StreamX-v3.7.0-AudioFix-Seekbar-Ambient.apk \
+            gh release create "$TAG" StreamX-v3.8.0-ZeroBuffer-Liquid120FPS.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v3.7.0 — 4K/1080p Audio Fix, Minimal Seekbar & Dynamic Lighting" \
+              --title "StreamX v3.8.0 — Buffering Fix & Zero-Lag 120 FPS Liquid Glass Nav" \
               --notes "### Fixed & Upgraded
-          - **Fixed NO SOUND on 4K & 1080p streams:** Custom \`StreamXRenderersFactory\` puts real NextLib FFmpeg audio decoder FIRST (E-AC-3, Atmos, AC-3, DTS, DTS-HD, TrueHD, Opus, FLAC, AAC 5.1) while keeping hardware \`MediaCodec\` FIRST for 4K HDR video
-          - **Eliminated silent Dolby passthrough & surround muting:** PCM-only \`DefaultAudioSink\` + built-in clipping-free **5.1 / 7.1 → 2.0 stereo downmixer** with clear center-channel dialogue
-          - **Auto-selects first supported audio track** if a stream leaves audio unselected
-          - **Minimal zero-shiver Apple TV+ seekbar:** Custom \`Canvas\` track with finger-locked drag state (no Material Slider jitter, no auto-hide thrashing), floating time bubble, and tap-to-seek
-          - **Dynamic Ambient Lighting on Homepage:** Extracts dominant duo-tone colors from the active hero poster and smoothly cross-fades radial OLED glow as posters auto-advance or swipe
-          - **Universal fast-launch APK** (\`$SIZE\`, all 4 ABIs uncompressed for instant cold launch on phones, tablets, TVs, and emulators)"
+          - **Fixed 4K / 1080p stream buffering on strong internet:**
+            - Dedicated isolated HTTP/1.1 \`streamClient\` (never starved by background downloads, immune to HTTP/2 CDN stalls)
+            - **250 MB LRU Media3 \`SimpleCache\`** disk streaming cache for smooth playback and instant seeking
+            - Upgraded \`DefaultLoadControl\` (**30s min / 120s max / 150 MB buffer budget / 30s back-buffer**)
+            - Chunkless HLS preparation + automatic 6-retry \`DefaultLoadErrorHandlingPolicy\`
+          - **Draggable Upper Nav Bar (\`IosSegmentedControl\`):** Press, hold & drag across Home, Library, and Extensions tabs with watery stretch, sheen glow, and haptic ticks
+          - **Zero-Lag 120 FPS Bottom & Upper Liquid Glass Nav Bars:** Rebuilt with deferred GPU-only \`Animatable\` reads inside \`graphicsLayer\`/\`drawBehind\` — **0 recompositions/frame**, static shadow layer, zero per-frame allocations
+          - Includes all v3.7.0 fixes (FFmpeg audio-first + 5.1/7.1 stereo downmixer, minimal zero-shiver seekbar, dynamic homepage ambient lighting)
+          - APK Size: \`$SIZE\`"
           fi

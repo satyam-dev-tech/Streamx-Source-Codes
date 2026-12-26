@@ -1,6 +1,11 @@
 package com.example.network
 
 import android.content.Context
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
 import okhttp3.Cache
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
@@ -16,18 +21,25 @@ import java.util.concurrent.TimeUnit
 /**
  * Unified, high-throughput HTTP networking stack for StreamX.
  *
- * Replaces five previously isolated OkHttpClient instances with a single shared connection pool,
- * dispatcher, HTTP/2 multiplexing, TTL DNS cache, and disk caching for API/manifest/image calls.
+ * Isolates live video streaming ([streamClient]) from background downloads ([downloadClient])
+ * and uses HTTP/1.1 keep-alive for video streams to avoid HTTP/2 multiplexing stalls on video CDNs.
  */
 object StreamXNetwork {
 
     private const val API_CACHE_BYTES = 30L * 1024L * 1024L       // 30 MB
     private const val PROVIDER_CACHE_BYTES = 16L * 1024L * 1024L  // 16 MB
+    private const val VIDEO_CACHE_BYTES = 250L * 1024L * 1024L    // 250 MB LRU stream cache
     private const val DNS_TTL_MS = 5L * 60L * 1000L               // 5 minutes
 
     private val sharedPool = ConnectionPool(
         maxIdleConnections = 16,
         keepAliveDuration = 5,
+        timeUnit = TimeUnit.MINUTES
+    )
+
+    private val streamPool = ConnectionPool(
+        maxIdleConnections = 12,
+        keepAliveDuration = 3,
         timeUnit = TimeUnit.MINUTES
     )
 
@@ -39,6 +51,11 @@ object StreamXNetwork {
     private val downloadDispatcher = Dispatcher().apply {
         maxRequests = 32
         maxRequestsPerHost = 16
+    }
+
+    private val streamDispatcher = Dispatcher().apply {
+        maxRequests = 32
+        maxRequestsPerHost = 12
     }
 
     private val cachedDns = TtlDnsCache(DNS_TTL_MS)
@@ -62,7 +79,13 @@ object StreamXNetwork {
     private var _downloadClient: OkHttpClient? = null
 
     @Volatile
+    private var _streamClient: OkHttpClient? = null
+
+    @Volatile
     private var _imageClient: OkHttpClient? = null
+
+    @Volatile
+    private var _videoCache: SimpleCache? = null
 
     /**
      * Initializes disk caches once on app startup. Safe to call multiple times.
@@ -73,19 +96,22 @@ object StreamXNetwork {
         val cacheRoot = File(context.applicationContext.cacheDir, "streamx_http")
         apiCache = Cache(File(cacheRoot, "api"), API_CACHE_BYTES)
         providerCache = Cache(File(cacheRoot, "providers"), PROVIDER_CACHE_BYTES)
-        // Rebuild clients so they pick up the disk caches immediately.
         _apiClient = null
         _providerClient = null
         _imageClient = null
         initialized = true
     }
 
-    private fun baseBuilder(dispatcher: Dispatcher = sharedDispatcher): OkHttpClient.Builder {
+    private fun baseBuilder(
+        dispatcher: Dispatcher = sharedDispatcher,
+        pool: ConnectionPool = sharedPool,
+        protocols: List<Protocol> = listOf(Protocol.HTTP_2, Protocol.HTTP_1_1)
+    ): OkHttpClient.Builder {
         return OkHttpClient.Builder()
-            .connectionPool(sharedPool)
+            .connectionPool(pool)
             .dispatcher(dispatcher)
             .dns(cachedDns)
-            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .protocols(protocols)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
@@ -117,7 +143,6 @@ object StreamXNetwork {
 
     /**
      * High-throughput client tuned for multi-segment parallel media downloads.
-     * Uses a dedicated dispatcher with higher per-host concurrency and skips disk caching.
      */
     val downloadClient: OkHttpClient
         get() = _downloadClient ?: synchronized(this) {
@@ -127,6 +152,25 @@ object StreamXNetwork {
                 .writeTimeout(30, TimeUnit.SECONDS)
                 .build()
                 .also { _downloadClient = it }
+        }
+
+    /**
+     * Dedicated live video streaming client:
+     * - Completely isolated pool & dispatcher so background downloads never starve playback.
+     * - Uses HTTP/1.1 keep-alive to avoid HTTP/2 head-of-line stalling/throttling on video CDNs.
+     */
+    val streamClient: OkHttpClient
+        get() = _streamClient ?: synchronized(this) {
+            _streamClient ?: baseBuilder(
+                dispatcher = streamDispatcher,
+                pool = streamPool,
+                protocols = listOf(Protocol.HTTP_1_1)
+            )
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .writeTimeout(15, TimeUnit.SECONDS)
+                .build()
+                .also { _streamClient = it }
         }
 
     /** Optimized client for Coil poster/backdrop image loading. */
@@ -139,10 +183,26 @@ object StreamXNetwork {
                 .also { _imageClient = it }
         }
 
-    /** Evicts cached DNS entries and idle connections (e.g., on user request or network reset). */
+    /**
+     * Shared 250 MB LRU Media3 streaming cache for smooth playback and instant seeking.
+     */
+    @OptIn(UnstableApi::class)
+    fun getVideoCache(context: Context): SimpleCache {
+        return _videoCache ?: synchronized(this) {
+            _videoCache ?: run {
+                val dir = File(context.applicationContext.cacheDir, "streamx_video_cache")
+                val evictor = LeastRecentlyUsedCacheEvictor(VIDEO_CACHE_BYTES)
+                val dbProvider = StandaloneDatabaseProvider(context.applicationContext)
+                SimpleCache(dir, evictor, dbProvider).also { _videoCache = it }
+            }
+        }
+    }
+
+    /** Evicts cached DNS entries and idle connections. */
     fun resetNetworkCache() {
         cachedDns.clear()
         sharedPool.evictAll()
+        streamPool.evictAll()
         try {
             apiCache?.evictAll()
             providerCache?.evictAll()

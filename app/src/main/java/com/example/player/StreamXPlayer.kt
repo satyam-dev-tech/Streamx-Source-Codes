@@ -120,12 +120,17 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.model.Episode
@@ -229,10 +234,15 @@ private fun buildMedia3Item(source: StreamSource): Media3Item {
     return builder.build()
 }
 
-private fun buildDataSourceFactory(context: Context, source: StreamSource): DefaultDataSource.Factory {
+private fun buildDataSourceFactory(context: Context, source: StreamSource): DataSource.Factory {
+    val rawUrl = source.url.trim()
+    if (rawUrl.startsWith("/") || rawUrl.startsWith("file://")) {
+        return DefaultDataSource.Factory(context)
+    }
+
     val userAgent = source.headers.entries
         .firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
-        ?: "Mozilla/5.0 (Linux; Android 14) StreamX/3.5"
+        ?: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36"
 
     val defaultHeaders = HashMap<String, String>()
     source.headers.forEach { (k, v) ->
@@ -241,11 +251,21 @@ private fun buildDataSourceFactory(context: Context, source: StreamSource): Defa
         }
     }
 
-    val okHttpFactory = OkHttpDataSource.Factory(StreamXNetwork.downloadClient)
+    val okHttpFactory = OkHttpDataSource.Factory(StreamXNetwork.streamClient)
         .setUserAgent(userAgent)
         .setDefaultRequestProperties(defaultHeaders)
 
-    return DefaultDataSource.Factory(context, okHttpFactory)
+    val upstreamFactory = DefaultDataSource.Factory(context, okHttpFactory)
+
+    return try {
+        val cache = StreamXNetwork.getVideoCache(context)
+        CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(upstreamFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    } catch (_: Throwable) {
+        upstreamFactory
+    }
 }
 
 /**
@@ -355,11 +375,14 @@ fun StreamXPlayerScreen(
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 50_000,
-                /* bufferForPlaybackMs = */ 1_200,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_500
+                /* minBufferMs = */ 30_000,
+                /* maxBufferMs = */ 120_000,
+                /* bufferForPlaybackMs = */ 2_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 4_000
             )
+            // Generous 150 MB buffer budget so 4K 20-60 Mbps streams stay rock-solid without stalling
+            .setTargetBufferBytes(150 * 1024 * 1024)
+            .setBackBuffer(/* backBufferDurationMs = */ 30_000, /* retainBackBufferFromKeyframe = */ true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
@@ -395,8 +418,28 @@ fun StreamXPlayerScreen(
 
         try {
             val dataSourceFactory = buildDataSourceFactory(context, source)
-            val mediaSource = DefaultMediaSourceFactory(dataSourceFactory)
-                .createMediaSource(buildMedia3Item(source))
+            val mediaItem = buildMedia3Item(source)
+            val errorPolicy = DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 6)
+            val lower = source.url.lowercase()
+            val fmt = source.format.lowercase()
+            val mediaSource = when {
+                fmt.contains("hls") || lower.contains(".m3u8") -> {
+                    HlsMediaSource.Factory(dataSourceFactory)
+                        .setAllowChunklessPreparation(true)
+                        .setLoadErrorHandlingPolicy(errorPolicy)
+                        .createMediaSource(mediaItem)
+                }
+                fmt.contains("dash") || lower.contains(".mpd") -> {
+                    DashMediaSource.Factory(dataSourceFactory)
+                        .setLoadErrorHandlingPolicy(errorPolicy)
+                        .createMediaSource(mediaItem)
+                }
+                else -> {
+                    DefaultMediaSourceFactory(dataSourceFactory)
+                        .setLoadErrorHandlingPolicy(errorPolicy)
+                        .createMediaSource(mediaItem)
+                }
+            }
             exoPlayer.setMediaSource(mediaSource, seekPosMs.coerceAtLeast(0L))
             exoPlayer.setPlaybackSpeed(currentSpeed)
             exoPlayer.prepare()
@@ -613,7 +656,7 @@ fun StreamXPlayerScreen(
                 bufferedPositionMs = buf
                 if (dur > 0L) onPositionUpdate(pos, dur)
             }
-            delay(250)
+            delay(500)
         }
     }
 
