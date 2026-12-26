@@ -253,8 +253,8 @@ class ExtensionRepositoryManager(
             ProviderHttp.client.newCall(request).execute().use { response ->
                 if (response.isSuccessful) {
                     response.body?.byteStream()?.use { input ->
-                        file.outputStream().use { output ->
-                            input.copyTo(output)
+                        java.io.BufferedOutputStream(file.outputStream(), 65536).use { output ->
+                            input.copyTo(output, bufferSize = 65536)
                         }
                     }
                     Log.d("ExtensionRepositoryManager", "Successfully downloaded CS3 plugin (${file.length()} bytes)")
@@ -647,12 +647,14 @@ class ExtensionRepositoryManager(
         if (providers.isEmpty()) return@withContext HomeCatalog.EMPTY
 
         val perProvider = providers.map { provider ->
-            try {
-                withTimeout(10_000) { provider.getHomeCatalog() }
-            } catch (e: Exception) {
-                HomeCatalog.EMPTY
+            async(Dispatchers.IO) {
+                try {
+                    withTimeout(10_000) { provider.getHomeCatalog() }
+                } catch (e: Exception) {
+                    HomeCatalog.EMPTY
+                }
             }
-        }
+        }.awaitAll()
 
         fun String.canonicalKey() = lowercase().trim().replace(Regex("[^a-z0-9]+"), "")
 
@@ -704,9 +706,14 @@ class ExtensionRepositoryManager(
         val documentaries = allItems.filter { it.type == ContentType.DOCUMENTARY || it.genres.any { g -> g.contains("Docu", true) } }
             .distinctBy { it.title.canonicalKey() }
 
-        val enrichedFeatured = featured.map { async { enrichMediaItem(it) } }.awaitAll()
-        val enrichedTrending = trending.map { async { enrichMediaItem(it) } }.awaitAll()
-        val enrichedPopularMovies = popularMovies.map { async { enrichMediaItem(it) } }.awaitAll()
+        // Enrich all visible home rows in a single parallel batch instead of sequential barriers.
+        val featuredDeferred = async { featured.map { async { enrichMediaItem(it) } }.awaitAll() }
+        val trendingDeferred = async { trending.map { async { enrichMediaItem(it) } }.awaitAll() }
+        val popularMoviesDeferred = async { popularMovies.map { async { enrichMediaItem(it) } }.awaitAll() }
+
+        val enrichedFeatured = featuredDeferred.await()
+        val enrichedTrending = trendingDeferred.await()
+        val enrichedPopularMovies = popularMoviesDeferred.await()
 
         val catalog = HomeCatalog(
             featured = enrichedFeatured,

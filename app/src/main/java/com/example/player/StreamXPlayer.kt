@@ -299,9 +299,11 @@ fun StreamXPlayerScreen(
         val options = ArrayList<String>().apply {
             add("--framedrop")
             add("--rtsp-tcp")
-            add("--network-caching=3000")
-            add("--file-caching=3000")
-            add("--live-caching=3000")
+            add("--network-caching=1500")
+            add("--file-caching=1000")
+            add("--live-caching=1500")
+            add("--http-reconnect")
+            add("--avcodec-fast")
             add("--codec=all")
         }
         try {
@@ -539,9 +541,10 @@ fun StreamXPlayerScreen(
             }
 
             media.addOption(":http-reconnect=true")
-            media.addOption(":network-caching=3000")
+            media.addOption(":network-caching=1500")
             media.addOption(":clock-synchro=0")
             media.addOption(":avcodec-hw=any")
+            media.addOption(":avcodec-fast")
             media.addOption(":http-user-agent=StreamX/3.5 (Android; LibVLC)")
 
             source.headers.forEach { (key, value) ->

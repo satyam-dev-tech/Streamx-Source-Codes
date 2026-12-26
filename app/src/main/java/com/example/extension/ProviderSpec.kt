@@ -63,11 +63,8 @@ data class ProviderSpec(
 }
 
 internal object ProviderHttp {
-    val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    val client: OkHttpClient
+        get() = com.example.network.StreamXNetwork.providerClient
 
     const val USER_AGENT = "StreamX/3.5 (Android; declarative-provider)"
 

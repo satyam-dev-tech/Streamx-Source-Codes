@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -30,6 +31,9 @@ class StreamXPreferences(private val context: Context) {
         val KEY_RESIZE_MODE = stringPreferencesKey("resize_mode")
         val KEY_AUTO_INSTALL_EXTENSIONS = booleanPreferencesKey("auto_install_extensions")
         val KEY_AUDIO_PREFERENCE = stringPreferencesKey("audio_preference")
+        val KEY_DOWNLOAD_THREADS = intPreferencesKey("download_threads")
+        val KEY_HIGH_REFRESH_RATE = booleanPreferencesKey("high_refresh_rate")
+        val KEY_HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
     }
 
     val subtitleLanguage: Flow<String> = context.dataStore.data.map { it[KEY_SUBTITLE_LANG] ?: "English" }
@@ -42,6 +46,12 @@ class StreamXPreferences(private val context: Context) {
         context.dataStore.data.map { it[KEY_AUTO_INSTALL_EXTENSIONS] ?: true }
     val audioPreference: Flow<String> =
         context.dataStore.data.map { it[KEY_AUDIO_PREFERENCE] ?: AudioPreference.AUTOMATIC.name }
+    val downloadThreads: Flow<Int> =
+        context.dataStore.data.map { (it[KEY_DOWNLOAD_THREADS] ?: 4).coerceIn(1, 8) }
+    val highRefreshRate: Flow<Boolean> =
+        context.dataStore.data.map { it[KEY_HIGH_REFRESH_RATE] ?: true }
+    val hapticsEnabled: Flow<Boolean> =
+        context.dataStore.data.map { it[KEY_HAPTICS_ENABLED] ?: true }
 
     suspend fun setSubtitleLanguage(lang: String) {
         context.dataStore.edit { it[KEY_SUBTITLE_LANG] = lang }
@@ -73,5 +83,17 @@ class StreamXPreferences(private val context: Context) {
 
     suspend fun setAudioPreference(pref: String) {
         context.dataStore.edit { it[KEY_AUDIO_PREFERENCE] = pref }
+    }
+
+    suspend fun setDownloadThreads(threads: Int) {
+        context.dataStore.edit { it[KEY_DOWNLOAD_THREADS] = threads.coerceIn(1, 8) }
+    }
+
+    suspend fun setHighRefreshRate(enabled: Boolean) {
+        context.dataStore.edit { it[KEY_HIGH_REFRESH_RATE] = enabled }
+    }
+
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[KEY_HAPTICS_ENABLED] = enabled }
     }
 }

@@ -42,10 +42,8 @@ data class MdbListResponse(
 
 class MdbListRepository private constructor() {
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient
+        get() = com.example.network.StreamXNetwork.apiClient
 
     private val moshi = Moshi.Builder()
         .addLast(KotlinJsonAdapterFactory())

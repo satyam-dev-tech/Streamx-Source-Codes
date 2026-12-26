@@ -256,9 +256,9 @@ fun DetailsScreen(
                             .background(
                                 Brush.verticalGradient(
                                     listOf(
-                                        Color(0x99090C11),
+                                        Color(0x99000000),
                                         Color.Transparent,
-                                        Color(0xCC090C11),
+                                        Color(0xCC000000),
                                         StreamXDarkBg
                                     )
                                 )
@@ -523,13 +523,9 @@ fun DetailsScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(46.dp)
-                                .clip(RoundedCornerShape(23.dp))
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(Color(0xFFFFC107), Color(0xFFFF8F00))
-                                    )
-                                )
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(Color.White)
                                 .clickable {
                                     if (firstEpisode == null) {
                                         sourceError = "This provider returned the title without any playable episode."
@@ -545,14 +541,15 @@ fun DetailsScreen(
                                     imageVector = Icons.Default.PlayArrow,
                                     contentDescription = null,
                                     tint = Color.Black,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(21.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = playLabel,
                                     color = Color.Black,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp,
+                                    letterSpacing = (-0.2).sp
                                 )
                             }
                         }
@@ -700,8 +697,8 @@ fun DetailsScreen(
 
                                 Surface(
                                     color = StreamXSurface,
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(0.5.dp, StreamXBorder),
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(0.5.dp, Color(0x20FFFFFF)),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable { playWithResolvedSources(item, ep, 0L) }
@@ -822,7 +819,7 @@ fun DetailsScreen(
             }
         }
 
-        // Top Floating Action Bar (Back & Share)
+        // Top Floating iOS Liquid Glass Action Bar (Back & Share)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -832,35 +829,15 @@ fun DetailsScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(
-                onClick = onBackClick,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x88090C11))
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = Color.White
-                )
-            }
+            com.example.ui.components.IosBackButton(onClick = onBackClick)
 
-            IconButton(
+            com.example.ui.components.IosCircularGlassButton(
+                icon = Icons.Default.Share,
+                contentDescription = "Share",
                 onClick = {
                     Toast.makeText(context, "Shared link to ${item.title}", Toast.LENGTH_SHORT).show()
-                },
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x88090C11))
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Share,
-                    contentDescription = "Share",
-                    tint = Color.White
-                )
-            }
+                }
+            )
         }
     }
 }

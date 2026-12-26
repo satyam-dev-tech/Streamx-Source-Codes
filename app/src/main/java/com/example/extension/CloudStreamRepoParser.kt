@@ -26,11 +26,7 @@ import java.util.concurrent.TimeUnit
  * StreamX does not load them: the manifest is parsed and described, never executed.
  */
 class CloudStreamRepoParser(
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val client: OkHttpClient = com.example.network.StreamXNetwork.providerClient
 ) {
 
     /**

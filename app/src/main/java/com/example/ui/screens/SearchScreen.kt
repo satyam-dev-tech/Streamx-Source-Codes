@@ -1,7 +1,8 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,7 +37,6 @@ import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -48,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,31 +57,32 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.StreamXApp
 import com.example.data.local.SearchHistoryEntity
-import com.example.extension.ProviderState
 import com.example.extension.ProviderSearchReport
+import com.example.extension.ProviderState
 import com.example.extension.SearchUpdate
 import com.example.model.ContentType
 import com.example.model.MediaItem
+import com.example.ui.components.IosGlassChip
+import com.example.ui.components.IosGroupedCard
+import com.example.ui.components.IosInsetDivider
+import com.example.ui.components.IosLargeTitleHeader
+import com.example.ui.components.IosSectionLabel
 import com.example.ui.components.MediaPosterCard
-import com.example.ui.theme.StreamXBorder
-import com.example.ui.theme.StreamXCyan
+import com.example.ui.theme.IosBlue
 import com.example.ui.theme.StreamXDarkBg
 import com.example.ui.theme.StreamXGreen
-import com.example.ui.theme.StreamXPurple
 import com.example.ui.theme.StreamXRed
 import com.example.ui.theme.StreamXSurface
-import com.example.ui.theme.StreamXSurfaceElevated
 import com.example.ui.theme.StreamXSurfaceVariant
 import com.example.ui.theme.StreamXTextMuted
-import androidx.compose.ui.text.style.TextOverflow
 import com.example.ui.theme.StreamXTextPrimary
 import com.example.ui.theme.StreamXTextSecondary
 import kotlinx.coroutines.Job
@@ -92,18 +94,16 @@ fun SearchScreen(
     onNavigateToDetails: (String) -> Unit
 ) {
     val app = StreamXApp.instance
-    val focusManager = LocalFocusManager.current
     val coroutineScope = rememberCoroutineScope()
 
     var searchQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
     var hasSearched by remember { mutableStateOf(false) }
-    var searchErrorMessage by remember { mutableStateOf<String?>(null) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
     var reports by remember { mutableStateOf<List<ProviderSearchReport>>(emptyList()) }
-    var completedProviders by remember { mutableStateOf(0) }
-    var totalProvidersQueried by remember { mutableStateOf(0) }
+    var completedProviders by remember { mutableIntStateOf(0) }
+    var totalProvidersQueried by remember { mutableIntStateOf(0) }
 
     val recentSearches by app.database.searchHistoryDao().getRecentSearches()
         .collectAsState(initial = emptyList())
@@ -115,7 +115,7 @@ fun SearchScreen(
         statuses.values.filter { it.state == ProviderState.REGISTERED && it.isSearchable }
     }
 
-    val categories = listOf(null) + ContentType.entries.toList()
+    val categories = remember { listOf(null) + ContentType.entries.toList() }
     var selectedCategory by remember { mutableStateOf<ContentType?>(null) }
     var selectedProviderId by remember { mutableStateOf<String?>(null) }
 
@@ -125,7 +125,6 @@ fun SearchScreen(
         searchJob?.cancel()
         hasSearched = true
         isSearching = true
-        searchErrorMessage = null
         searchResults = emptyList()
         reports = emptyList()
         completedProviders = 0
@@ -144,7 +143,6 @@ fun SearchScreen(
                         is SearchUpdate.ProviderFinished -> {
                             completedProviders += 1
                             reports = reports + update.report
-                            // Results appear as each provider answers.
                             searchResults = (searchResults + update.items).distinctBy { it.id }
                         }
                         is SearchUpdate.Completed -> {
@@ -153,20 +151,16 @@ fun SearchScreen(
                         }
                     }
                 }
-            } catch (e: Exception) {
-                searchErrorMessage = e.message ?: "Search failed"
-                isSearching = false
             } finally {
                 isSearching = false
             }
         }
     }
 
-    // Debounced automatic search while typing.
     LaunchedEffect(searchQuery, selectedCategory, selectedProviderId) {
         val trimmed = searchQuery.trim()
         if (trimmed.length >= 2) {
-            delay(400)
+            delay(360)
             runSearch(trimmed)
         } else if (trimmed.isEmpty()) {
             searchJob?.cancel()
@@ -187,23 +181,31 @@ fun SearchScreen(
             .background(StreamXDarkBg)
             .statusBarsPadding()
     ) {
+        IosLargeTitleHeader(title = "Search")
+
+        // Authentic iOS pill UISearchBar
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(horizontal = 20.dp, vertical = 4.dp)
         ) {
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 placeholder = {
                     Text(
-                        text = "Search across ${registeredProviders.size} active provider(s)…",
+                        text = "Movies, Shows, ${registeredProviders.size} provider(s)",
                         color = StreamXTextMuted,
-                        fontSize = 13.sp
+                        fontSize = 15.sp
                     )
                 },
                 leadingIcon = {
-                    Icon(Icons.Default.Search, contentDescription = null, tint = StreamXCyan, modifier = Modifier.size(20.dp))
+                    Icon(
+                        Icons.Default.Search,
+                        contentDescription = null,
+                        tint = StreamXTextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
                 },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
@@ -213,7 +215,20 @@ fun SearchScreen(
                             hasSearched = false
                             searchResults = emptyList()
                         }) {
-                            Icon(Icons.Default.Clear, contentDescription = "Clear search", tint = StreamXTextMuted, modifier = Modifier.size(18.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0x55EBEBF5)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Clear,
+                                    contentDescription = "Clear search",
+                                    tint = Color.Black,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
                         }
                     }
                 },
@@ -221,96 +236,61 @@ fun SearchScreen(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { runSearch(searchQuery) }),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = StreamXCyan,
-                    unfocusedBorderColor = StreamXBorder,
+                    focusedBorderColor = Color(0x44FFFFFF),
+                    unfocusedBorderColor = Color(0x1CFFFFFF),
                     focusedContainerColor = StreamXSurface,
                     unfocusedContainerColor = StreamXSurface,
                     focusedTextColor = StreamXTextPrimary,
-                    unfocusedTextColor = StreamXTextPrimary
+                    unfocusedTextColor = StreamXTextPrimary,
+                    cursorColor = IosBlue
                 ),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("search_text_input")
             )
         }
 
+        Spacer(modifier = Modifier.height(6.dp))
+
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.padding(bottom = 6.dp)
         ) {
             items(categories) { category ->
-                val isSelected = selectedCategory == category
-                Surface(
-                    color = if (isSelected) StreamXCyan else StreamXSurface,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(0.5.dp, if (isSelected) StreamXCyan else StreamXBorder),
-                    modifier = Modifier.clickable { selectedCategory = category }
-                ) {
-                    Text(
-                        text = category?.label ?: "All types",
-                        color = if (isSelected) StreamXDarkBg else StreamXTextSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
-                }
+                IosGlassChip(
+                    label = category?.label ?: "All Types",
+                    isSelected = selectedCategory == category,
+                    onClick = { selectedCategory = category }
+                )
             }
         }
 
         if (registeredProviders.isNotEmpty()) {
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
+                contentPadding = PaddingValues(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(bottom = 8.dp)
             ) {
                 item {
-                    val isAll = selectedProviderId == null
-                    Surface(
-                        color = if (isAll) StreamXPurple else StreamXSurfaceVariant,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(0.5.dp, if (isAll) StreamXPurple else StreamXBorder),
-                        modifier = Modifier.clickable { selectedProviderId = null }
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Extension,
-                                contentDescription = null,
-                                tint = if (isAll) Color.White else StreamXCyan,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "All providers (${registeredProviders.size})",
-                                color = if (isAll) Color.White else StreamXTextSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
+                    IosGlassChip(
+                        label = "All Providers (${registeredProviders.size})",
+                        isSelected = selectedProviderId == null,
+                        selectedBgColor = IosBlue,
+                        selectedTextColor = Color.White,
+                        onClick = { selectedProviderId = null }
+                    )
                 }
                 items(registeredProviders, key = { it.providerId }) { status ->
                     val isSelected = selectedProviderId == status.providerId
-                    Surface(
-                        color = if (isSelected) StreamXCyan else StreamXSurfaceVariant,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(0.5.dp, if (isSelected) StreamXCyan else StreamXBorder),
-                        modifier = Modifier.clickable {
-                            selectedProviderId = if (isSelected) null else status.providerId
-                        }
-                    ) {
-                        Text(
-                            text = status.name,
-                            color = if (isSelected) StreamXDarkBg else StreamXTextSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
-                    }
+                    IosGlassChip(
+                        label = status.name,
+                        isSelected = isSelected,
+                        selectedBgColor = IosBlue,
+                        selectedTextColor = Color.White,
+                        onClick = { selectedProviderId = if (isSelected) null else status.providerId }
+                    )
                 }
             }
         }
@@ -321,7 +301,7 @@ fun SearchScreen(
                     if (totalProvidersQueried == 0) 0f
                     else (completedProviders.toFloat() / totalProvidersQueried.toFloat()).coerceIn(0f, 1f)
                 },
-                color = StreamXCyan,
+                color = IosBlue,
                 trackColor = StreamXSurfaceVariant,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -332,28 +312,29 @@ fun SearchScreen(
         when {
             registeredProviders.isEmpty() -> {
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(28.dp),
+                    modifier = Modifier.fillMaxSize().padding(28.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Default.Extension, contentDescription = null, tint = StreamXTextMuted, modifier = Modifier.size(44.dp))
+                        Icon(
+                            Icons.Default.Extension,
+                            contentDescription = null,
+                            tint = StreamXTextMuted,
+                            modifier = Modifier.size(46.dp)
+                        )
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            "No registered search providers",
+                            "No Registered Providers",
                             color = StreamXTextPrimary,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp
+                            fontSize = 18.sp
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            "StreamX only searches providers that were initialized successfully. " +
-                                "Add a repository that declares StreamX JSON endpoints, or enable the built-in catalogue " +
-                                "in Settings → Extensions.",
-                            color = StreamXTextMuted,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp
+                            "Add a repository in Settings → Extensions to enable global search.",
+                            color = StreamXTextSecondary,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
                         )
                     }
                 }
@@ -361,53 +342,65 @@ fun SearchScreen(
 
             hasSearched && !isSearching && searchResults.isEmpty() -> {
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
+                    modifier = Modifier.fillMaxSize().padding(24.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Box(
                             modifier = Modifier
                                 .size(60.dp)
                                 .clip(CircleShape)
-                                .background(StreamXSurfaceVariant),
+                                .background(StreamXSurface),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Search, contentDescription = null, tint = StreamXCyan, modifier = Modifier.size(30.dp))
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = null,
+                                tint = StreamXTextSecondary,
+                                modifier = Modifier.size(28.dp)
+                            )
                         }
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(
-                            text = "No provider returned results for \"$searchQuery\"",
+                            text = "No Results for \"$searchQuery\"",
                             color = StreamXTextPrimary,
-                            fontSize = 16.sp,
+                            fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "${registeredProviders.size} provider(s) were queried and answered with 0 results.",
-                            color = StreamXTextMuted,
-                            fontSize = 12.sp
+                            text = "${registeredProviders.size} provider(s) returned 0 matches.",
+                            color = StreamXTextSecondary,
+                            fontSize = 13.sp
                         )
 
                         if (reports.any { !it.isSuccessful }) {
                             Spacer(modifier = Modifier.height(14.dp))
                             reports.filter { !it.isSuccessful }.forEach { report ->
                                 Surface(
-                                    color = StreamXRed.copy(alpha = 0.12f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(0.5.dp, StreamXRed.copy(alpha = 0.5f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 3.dp)
+                                    color = StreamXRed.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(0.5.dp, StreamXRed.copy(alpha = 0.4f)),
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
                                 ) {
-                                    Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Default.WarningAmber, contentDescription = null, tint = StreamXRed, modifier = Modifier.size(16.dp))
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Default.WarningAmber,
+                                            contentDescription = null,
+                                            tint = StreamXRed,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
                                             text = "${report.providerName}: ${report.errorMessage ?: "failed"}",
-                                            color = StreamXTextSecondary,
-                                            fontSize = 11.sp
+                                            color = StreamXTextPrimary,
+                                            fontSize = 12.sp
                                         )
                                     }
                                 }
@@ -417,42 +410,16 @@ fun SearchScreen(
                         Spacer(modifier = Modifier.height(18.dp))
                         Button(
                             onClick = { runSearch(searchQuery) },
-                            colors = ButtonDefaults.buttonColors(containerColor = StreamXCyan, contentColor = StreamXDarkBg),
-                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.White,
+                                contentColor = Color.Black
+                            ),
+                            shape = RoundedCornerShape(22.dp),
                             modifier = Modifier.testTag("retry_search_button")
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Retry search", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        }
-
-                        Spacer(modifier = Modifier.height(20.dp))
-                        Text(
-                            text = "Titles in the open catalogue:",
-                            color = StreamXTextSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(catalogSuggestions) { title ->
-                                Surface(
-                                    color = StreamXSurface,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(0.5.dp, StreamXBorder),
-                                    modifier = Modifier.clickable {
-                                        searchQuery = title
-                                        runSearch(title)
-                                    }
-                                ) {
-                                    Text(
-                                        text = title,
-                                        color = StreamXCyan,
-                                        fontSize = 11.sp,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
+                            Text("Retry Search", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                         }
                     }
                 }
@@ -462,37 +429,37 @@ fun SearchScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${searchResults.size} result(s)" +
-                            if (isSearching) " • searching ${totalProvidersQueried - completedProviders} more…" else "",
+                        text = "${searchResults.size} Results" +
+                            if (isSearching) " · Searching…" else "",
                         color = StreamXTextPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                     val okCount = reports.count { it.isSuccessful && it.resultCount > 0 }
                     Text(
-                        text = "$okCount responding source(s)",
+                        text = "$okCount source(s)",
                         color = StreamXGreen,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
 
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 100.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(searchResults, key = { it.id }) { item ->
                         MediaPosterCard(
                             item = item,
-                            cardWidth = 110.dp,
+                            cardWidth = null,
                             onClick = { onNavigateToDetails(item.id) }
                         )
                     }
@@ -503,94 +470,116 @@ fun SearchScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 16.dp)
+                        .padding(horizontal = 20.dp)
                 ) {
                     if (recentSearches.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 10.dp),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.History, contentDescription = null, tint = StreamXCyan, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    Icons.Default.History,
+                                    contentDescription = null,
+                                    tint = StreamXTextSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Recent searches", color = StreamXTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "RECENT",
+                                    color = StreamXTextSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    letterSpacing = 0.5.sp
+                                )
                             }
                             Text(
-                                text = "Clear all",
-                                color = StreamXTextMuted,
-                                fontSize = 12.sp,
+                                text = "Clear",
+                                color = IosBlue,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
                                 modifier = Modifier.clickable {
-                                    coroutineScope.launch { app.database.searchHistoryDao().clearAllSearches() }
+                                    coroutineScope.launch {
+                                        app.database.searchHistoryDao().clearAllSearches()
+                                    }
                                 }
                             )
                         }
 
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 16.dp)) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(bottom = 18.dp)
+                        ) {
                             items(recentSearches, key = { it.id }) { history ->
-                                Surface(
-                                    color = StreamXSurfaceVariant,
-                                    shape = RoundedCornerShape(20.dp),
-                                    border = BorderStroke(0.5.dp, StreamXBorder)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(17.dp))
+                                        .background(StreamXSurface)
+                                        .border(0.5.dp, Color(0x22FFFFFF), RoundedCornerShape(17.dp))
+                                        .padding(start = 13.dp, end = 8.dp, top = 7.dp, bottom = 7.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
-                                    ) {
-                                        Text(
-                                            text = history.query,
-                                            color = StreamXTextPrimary,
-                                            fontSize = 13.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.clickable {
-                                                searchQuery = history.query
-                                                runSearch(history.query)
-                                            }
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Icon(
-                                            Icons.Default.Close,
-                                            contentDescription = "Remove",
-                                            tint = StreamXTextMuted,
-                                            modifier = Modifier
-                                                .size(16.dp)
-                                                .clickable {
-                                                    coroutineScope.launch {
-                                                        app.database.searchHistoryDao().deleteSearch(history.query)
-                                                    }
+                                    Text(
+                                        text = history.query,
+                                        color = StreamXTextPrimary,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.clickable {
+                                            searchQuery = history.query
+                                            runSearch(history.query)
+                                        }
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Remove",
+                                        tint = StreamXTextMuted,
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clickable {
+                                                coroutineScope.launch {
+                                                    app.database.searchHistoryDao().deleteSearch(history.query)
                                                 }
-                                        )
-                                    }
+                                            }
+                                    )
                                 }
                             }
                         }
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp, bottom = 8.dp)) {
-                        Icon(Icons.Default.TrendingUp, contentDescription = null, tint = StreamXCyan, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Titles in the open catalogue", color = StreamXTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        catalogSuggestions.forEach { suggestion ->
+                    Spacer(modifier = Modifier.height(6.dp))
+                    IosSectionLabel(text = "Explore Categories", modifier = Modifier.padding(start = 0.dp))
+                    IosGroupedCard {
+                        catalogSuggestions.forEachIndexed { index, suggestion ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable {
                                         searchQuery = suggestion
                                         runSearch(suggestion)
                                     }
-                                    .padding(vertical = 10.dp, horizontal = 8.dp),
+                                    .padding(horizontal = 16.dp, vertical = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.Search, contentDescription = null, tint = StreamXTextMuted, modifier = Modifier.size(16.dp))
+                                Icon(
+                                    Icons.Default.TrendingUp,
+                                    contentDescription = null,
+                                    tint = IosBlue,
+                                    modifier = Modifier.size(17.dp)
+                                )
                                 Spacer(modifier = Modifier.width(12.dp))
-                                Text(suggestion, color = StreamXTextSecondary, fontSize = 14.sp)
+                                Text(
+                                    suggestion,
+                                    color = StreamXTextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Normal
+                                )
+                            }
+                            if (index < catalogSuggestions.lastIndex) {
+                                IosInsetDivider(startIndent = 45.dp)
                             }
                         }
                     }

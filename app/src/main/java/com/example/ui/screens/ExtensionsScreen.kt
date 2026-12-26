@@ -154,80 +154,53 @@ fun ExtensionsScreen(
             .fillMaxSize()
             .background(StreamXDarkBg)
     ) {
-        // Top Header
+        // Top iOS Navigation Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBackClick) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = Color.White
-                )
-            }
+            com.example.ui.components.IosBackButton(onClick = onBackClick)
 
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(14.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Extensions & Repositories",
+                    text = "Extensions",
                     color = StreamXTextPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.3).sp
                 )
                 Text(
-                    text = "CloudStream-compatible repository engine",
-                    color = StreamXCyan,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
+                    text = "$registeredCount active · $failedCount unavailable",
+                    color = StreamXTextSecondary,
+                    fontSize = 12.sp
                 )
             }
 
-            IconButton(onClick = {
-                coroutineScope.launch {
-                    app.extensionManager.loadPluginsAndRepos()
-                    Toast.makeText(context, "Repositories synchronized", Toast.LENGTH_SHORT).show()
-                }
-            }) {
-                Icon(
-                    imageVector = Icons.Default.Refresh,
-                    contentDescription = "Refresh",
-                    tint = StreamXCyan
-                )
-            }
-        }
-
-        // Tabs
-        TabRow(
-            selectedTabIndex = selectedTabIndex,
-            containerColor = StreamXDarkBg,
-            contentColor = StreamXCyan,
-            indicator = { tabPositions ->
-                TabRowDefaults.SecondaryIndicator(
-                    modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTabIndex]),
-                    color = StreamXCyan,
-                    height = 2.5.dp
-                )
-            }
-        ) {
-            tabs.forEachIndexed { index, title ->
-                Tab(
-                    selected = selectedTabIndex == index,
-                    onClick = { selectedTabIndex = index },
-                    text = {
-                        Text(
-                            text = title,
-                            fontWeight = if (selectedTabIndex == index) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 12.sp
-                        )
+            com.example.ui.components.IosCircularGlassButton(
+                icon = Icons.Default.Refresh,
+                contentDescription = "Refresh",
+                iconTint = StreamXCyan,
+                onClick = {
+                    coroutineScope.launch {
+                        app.extensionManager.loadPluginsAndRepos()
+                        Toast.makeText(context, "Repositories synchronized", Toast.LENGTH_SHORT).show()
                     }
-                )
-            }
+                }
+            )
         }
+
+        // Authentic iOS Sliding Segmented Control
+        com.example.ui.components.IosSegmentedControl(
+            items = listOf("Installed", "Repos", "Add Repo"),
+            selectedIndex = selectedTabIndex,
+            onItemSelected = { selectedTabIndex = it },
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+        )
 
         when (selectedTabIndex) {
             0 -> {
@@ -326,19 +299,13 @@ fun ExtensionsScreen(
                                             fontSize = 11.sp
                                         )
                                     }
-                                    Switch(
+                                    com.example.ui.components.IosToggleSwitch(
                                         checked = autoInstall,
                                         onCheckedChange = { enabled ->
                                             coroutineScope.launch {
                                                 app.preferences.setAutoInstallExtensions(enabled)
                                             }
-                                        },
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = StreamXCyan,
-                                            checkedTrackColor = StreamXCyan.copy(alpha = 0.4f),
-                                            uncheckedThumbColor = StreamXTextMuted,
-                                            uncheckedTrackColor = StreamXSurfaceVariant
-                                        )
+                                        }
                                     )
                                 }
 
@@ -1145,15 +1112,9 @@ fun ExtensionPluginCard(
                     }
                 }
 
-                Switch(
+                com.example.ui.components.IosToggleSwitch(
                     checked = plugin.isEnabled,
-                    onCheckedChange = onToggle,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = StreamXCyan,
-                        checkedTrackColor = StreamXCyan.copy(alpha = 0.4f),
-                        uncheckedThumbColor = StreamXTextMuted,
-                        uncheckedTrackColor = StreamXSurfaceVariant
-                    )
+                    onCheckedChange = onToggle
                 )
             }
 
@@ -1269,15 +1230,9 @@ fun RepositoryCard(
                     )
                 }
 
-                Switch(
+                com.example.ui.components.IosToggleSwitch(
                     checked = repo.isEnabled,
-                    onCheckedChange = onToggle,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = StreamXCyan,
-                        checkedTrackColor = StreamXCyan.copy(alpha = 0.4f),
-                        uncheckedThumbColor = StreamXTextMuted,
-                        uncheckedTrackColor = StreamXSurfaceVariant
-                    )
+                    onCheckedChange = onToggle
                 )
             }
 

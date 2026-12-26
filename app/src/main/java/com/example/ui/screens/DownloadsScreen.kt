@@ -1,7 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,16 +21,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileDownloadDone
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -45,7 +44,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,20 +51,22 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.StreamXApp
+import com.example.download.DownloadMetrics
+import com.example.model.ContentType
 import com.example.model.DownloadInfo
 import com.example.model.DownloadStatus
 import com.example.model.Episode
 import com.example.model.MediaItem
 import com.example.model.StreamSource
-import com.example.ui.theme.StreamXBorder
-import com.example.ui.theme.StreamXCyan
+import com.example.ui.components.IosBackButton
+import com.example.ui.components.IosGroupedCard
+import com.example.ui.components.IosSectionLabel
+import com.example.ui.theme.IosBlue
+import com.example.ui.theme.IosOrange
 import com.example.ui.theme.StreamXDarkBg
 import com.example.ui.theme.StreamXGreen
-import com.example.ui.theme.StreamXPink
-import com.example.ui.theme.StreamXPurple
 import com.example.ui.theme.StreamXRed
 import com.example.ui.theme.StreamXSurface
-import com.example.ui.theme.StreamXSurfaceElevated
 import com.example.ui.theme.StreamXSurfaceVariant
 import com.example.ui.theme.StreamXTextMuted
 import com.example.ui.theme.StreamXTextPrimary
@@ -79,9 +79,14 @@ fun DownloadsScreen(
 ) {
     val app = StreamXApp.instance
     val downloads by app.downloadManager.allDownloads.collectAsState(initial = emptyList())
+    val liveMetrics by app.downloadManager.liveMetrics.collectAsState(initial = emptyMap())
     val storageStats = remember(downloads) { app.downloadManager.getStorageStats() }
 
-    val activeDownloads = downloads.filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.PAUSED }
+    val activeDownloads = downloads.filter {
+        it.status == DownloadStatus.DOWNLOADING ||
+            it.status == DownloadStatus.QUEUED ||
+            it.status == DownloadStatus.PAUSED
+    }
     val completedDownloads = downloads.filter { it.status == DownloadStatus.COMPLETED }
 
     Column(
@@ -89,53 +94,42 @@ fun DownloadsScreen(
             .fillMaxSize()
             .background(StreamXDarkBg)
     ) {
-        // Top Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBackClick) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = Color.White
-                )
-            }
+            IosBackButton(onClick = onBackClick)
 
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(14.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Downloads & Offline",
+                    text = "Downloads",
                     color = StreamXTextPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.3).sp
                 )
                 Text(
-                    text = "${completedDownloads.size} downloaded items",
-                    color = StreamXTextMuted,
-                    fontSize = 11.sp
+                    text = "${completedDownloads.size} offline · ${activeDownloads.size} active",
+                    color = StreamXTextSecondary,
+                    fontSize = 12.sp
                 )
             }
         }
 
         LazyColumn(
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            // Storage Statistics Card
+            // Storage Summary Card
             item {
-                Surface(
-                    color = StreamXSurface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, StreamXBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
+                IosGroupedCard {
+                    Column(modifier = Modifier.padding(16.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -145,23 +139,23 @@ fun DownloadsScreen(
                                 Icon(
                                     imageVector = Icons.Default.Storage,
                                     contentDescription = null,
-                                    tint = StreamXCyan,
-                                    modifier = Modifier.size(20.dp)
+                                    tint = IosBlue,
+                                    modifier = Modifier.size(19.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = "Device Storage",
                                     color = StreamXTextPrimary,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp
                                 )
                             }
 
                             Text(
                                 text = "${formatBytes(storageStats.availableBytes)} free",
-                                color = StreamXCyan,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
+                                color = IosBlue,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp
                             )
                         }
 
@@ -169,11 +163,11 @@ fun DownloadsScreen(
 
                         val usedFraction = if (storageStats.totalStorageBytes > 0) {
                             (storageStats.appUsedBytes.toFloat() / storageStats.totalStorageBytes.toFloat()).coerceIn(0.01f, 1f)
-                        } else 0.05f
+                        } else 0.02f
 
                         LinearProgressIndicator(
                             progress = { usedFraction },
-                            color = StreamXCyan,
+                            color = IosBlue,
                             trackColor = StreamXSurfaceVariant,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -188,34 +182,29 @@ fun DownloadsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "StreamX files: ${formatBytes(storageStats.appUsedBytes)}",
+                                text = "StreamX: ${formatBytes(storageStats.appUsedBytes)}",
                                 color = StreamXTextSecondary,
-                                fontSize = 11.sp
+                                fontSize = 12.sp
                             )
                             Text(
-                                text = "Total Capacity: ${formatBytes(storageStats.totalStorageBytes)}",
+                                text = "Total: ${formatBytes(storageStats.totalStorageBytes)}",
                                 color = StreamXTextMuted,
-                                fontSize = 11.sp
+                                fontSize = 12.sp
                             )
                         }
                     }
                 }
             }
 
-            // Active Downloads Section
             if (activeDownloads.isNotEmpty()) {
                 item {
-                    Text(
-                        text = "Active Queue (${activeDownloads.size})",
-                        color = StreamXTextPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    IosSectionLabel("Active Queue (${activeDownloads.size})", modifier = Modifier.padding(start = 4.dp))
                 }
 
                 items(activeDownloads, key = { it.id }) { item ->
                     ActiveDownloadCard(
                         item = item,
+                        metrics = liveMetrics[item.id],
                         onPause = { app.downloadManager.pauseDownload(item.id) },
                         onResume = { app.downloadManager.resumeDownload(item) },
                         onCancel = { app.downloadManager.cancelOrDeleteDownload(item.id) }
@@ -223,29 +212,18 @@ fun DownloadsScreen(
                 }
             }
 
-            // Completed Downloads Section
             item {
-                Text(
-                    text = "Downloaded Media (${completedDownloads.size})",
-                    color = StreamXTextPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                IosSectionLabel("Downloaded (${completedDownloads.size})", modifier = Modifier.padding(start = 4.dp))
             }
 
             if (completedDownloads.isEmpty()) {
                 item {
-                    Surface(
-                        color = StreamXSurface,
-                        shape = RoundedCornerShape(12.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, StreamXBorder),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 12.dp)
-                    ) {
+                    IosGroupedCard {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(24.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(28.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Download,
@@ -253,18 +231,18 @@ fun DownloadsScreen(
                                 tint = StreamXTextMuted,
                                 modifier = Modifier.size(36.dp)
                             )
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = "No downloaded episodes yet",
+                                text = "No Downloads Yet",
                                 color = StreamXTextPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Download episodes from the details screen to watch offline.",
-                                color = StreamXTextMuted,
-                                fontSize = 12.sp
+                                text = "Tap the download button on any episode to watch offline.",
+                                color = StreamXTextSecondary,
+                                fontSize = 13.sp
                             )
                         }
                     }
@@ -302,7 +280,7 @@ fun DownloadsScreen(
                                 genres = emptyList(),
                                 rating = 0.0,
                                 durationMinutes = 0,
-                                type = com.example.model.ContentType.MOVIE
+                                type = ContentType.MOVIE
                             )
                             onPlayOffline(offlineMedia, offlineEpisode)
                         },
@@ -317,26 +295,34 @@ fun DownloadsScreen(
 @Composable
 fun ActiveDownloadCard(
     item: DownloadInfo,
+    metrics: DownloadMetrics? = null,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit
 ) {
+    val progress = metrics?.progress ?: item.progress
+    val downloadedBytes = metrics?.downloadedBytes ?: item.downloadedBytes
+    val totalBytes = metrics?.totalBytes?.takeIf { it > 0 } ?: item.totalBytes
+    val speed = metrics?.bytesPerSecond ?: 0L
+    val etaSeconds = metrics?.etaSeconds ?: -1L
+    val connections = metrics?.activeConnections ?: 1
+
     Surface(
         color = StreamXSurface,
-        shape = RoundedCornerShape(10.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, StreamXBorder),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(0.5.dp, Color(0x20FFFFFF)),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(modifier = Modifier.padding(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(StreamXSurfaceElevated)
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(StreamXSurfaceVariant)
                 ) {
                     AsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
@@ -355,36 +341,52 @@ fun ActiveDownloadCard(
                     Text(
                         text = item.title,
                         color = StreamXTextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = item.subTitle,
-                        color = StreamXTextSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = item.subTitle,
+                            color = StreamXTextSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (item.status == DownloadStatus.DOWNLOADING && connections > 1) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(IosOrange.copy(alpha = 0.18f))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Bolt,
+                                    contentDescription = null,
+                                    tint = IosOrange,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = "${connections}x",
+                                    color = IosOrange,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                 }
 
-                if (item.status == DownloadStatus.DOWNLOADING) {
-                    IconButton(onClick = onPause) {
-                        Icon(
-                            imageVector = Icons.Default.Pause,
-                            contentDescription = "Pause",
-                            tint = StreamXCyan
-                        )
-                    }
-                } else {
-                    IconButton(onClick = onResume) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "Resume",
-                            tint = StreamXCyan
-                        )
-                    }
+                IconButton(onClick = if (item.status == DownloadStatus.DOWNLOADING) onPause else onResume) {
+                    Icon(
+                        imageVector = if (item.status == DownloadStatus.DOWNLOADING) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (item.status == DownloadStatus.DOWNLOADING) "Pause" else "Resume",
+                        tint = IosBlue
+                    )
                 }
 
                 IconButton(onClick = onCancel) {
@@ -399,31 +401,40 @@ fun ActiveDownloadCard(
             Spacer(modifier = Modifier.height(10.dp))
 
             LinearProgressIndicator(
-                progress = { item.progress.coerceIn(0f, 1f) },
-                color = StreamXCyan,
+                progress = { progress.coerceIn(0f, 1f) },
+                color = if (item.status == DownloadStatus.PAUSED) StreamXTextMuted else IosBlue,
                 trackColor = StreamXSurfaceVariant,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(2.5.dp))
             )
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(7.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
+                val statusLabel = buildString {
+                    append("${(progress * 100).toInt()}%")
+                    if (item.status == DownloadStatus.DOWNLOADING && speed > 0L) {
+                        append(" · ${formatSpeed(speed)}")
+                        if (etaSeconds > 0L) append(" · ${formatEta(etaSeconds)}")
+                    } else {
+                        append(" · ${item.status.name.lowercase().replaceFirstChar { it.titlecase() }}")
+                    }
+                }
                 Text(
-                    text = "${(item.progress * 100).toInt()}% • ${item.status.name}",
-                    color = StreamXCyan,
-                    fontSize = 11.sp,
+                    text = statusLabel,
+                    color = if (item.status == DownloadStatus.DOWNLOADING) IosBlue else StreamXTextSecondary,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium
                 )
                 Text(
-                    text = "${formatBytes(item.downloadedBytes)} / ${formatBytes(item.totalBytes)}",
+                    text = "${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)}",
                     color = StreamXTextMuted,
-                    fontSize = 11.sp
+                    fontSize = 11.5.sp
                 )
             }
         }
@@ -438,21 +449,21 @@ fun CompletedDownloadCard(
 ) {
     Surface(
         color = StreamXSurface,
-        shape = RoundedCornerShape(10.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, StreamXBorder),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(0.5.dp, Color(0x20FFFFFF)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
                     .size(50.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(StreamXSurfaceElevated)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StreamXSurfaceVariant)
             ) {
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
@@ -471,8 +482,8 @@ fun CompletedDownloadCard(
                 Text(
                     text = item.title,
                     color = StreamXTextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -495,32 +506,30 @@ fun CompletedDownloadCard(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "Downloaded • ${formatBytes(item.totalBytes.takeIf { it > 0 } ?: item.downloadedBytes)}",
+                        text = formatBytes(item.totalBytes.takeIf { it > 0 } ?: item.downloadedBytes),
                         color = StreamXTextMuted,
-                        fontSize = 11.sp
+                        fontSize = 11.5.sp
                     )
                 }
             }
 
-            // Play button
             IconButton(
                 onClick = onPlayOffline,
                 modifier = Modifier
                     .size(36.dp)
                     .clip(CircleShape)
-                    .background(StreamXCyan)
+                    .background(Color.White)
             ) {
                 Icon(
                     imageVector = Icons.Default.PlayArrow,
                     contentDescription = "Play offline",
-                    tint = StreamXDarkBg,
+                    tint = Color.Black,
                     modifier = Modifier.size(20.dp)
                 )
             }
 
             Spacer(modifier = Modifier.width(6.dp))
 
-            // Delete button
             IconButton(
                 onClick = onDelete,
                 modifier = Modifier.size(36.dp)
@@ -529,7 +538,7 @@ fun CompletedDownloadCard(
                     imageVector = Icons.Default.Delete,
                     contentDescription = "Delete download",
                     tint = StreamXRed,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
         }
@@ -539,9 +548,24 @@ fun CompletedDownloadCard(
 private fun formatBytes(bytes: Long): String {
     if (bytes <= 0) return "0 MB"
     val mb = bytes.toDouble() / (1024 * 1024)
-    return if (mb > 1024) {
-        String.format("%.1f GB", mb / 1024)
+    return if (mb >= 1024) {
+        String.format(java.util.Locale.US, "%.1f GB", mb / 1024)
     } else {
-        String.format("%.1f MB", mb)
+        String.format(java.util.Locale.US, "%.1f MB", mb)
     }
+}
+
+private fun formatSpeed(bytesPerSecond: Long): String {
+    val mbPerSec = bytesPerSecond.toDouble() / (1024 * 1024)
+    return if (mbPerSec >= 1.0) {
+        String.format(java.util.Locale.US, "%.1f MB/s", mbPerSec)
+    } else {
+        String.format(java.util.Locale.US, "%.0f KB/s", bytesPerSecond / 1024.0)
+    }
+}
+
+private fun formatEta(seconds: Long): String = when {
+    seconds < 60 -> "${seconds}s"
+    seconds < 3600 -> "${seconds / 60}m ${seconds % 60}s"
+    else -> "${seconds / 3600}h ${(seconds % 3600) / 60}m"
 }

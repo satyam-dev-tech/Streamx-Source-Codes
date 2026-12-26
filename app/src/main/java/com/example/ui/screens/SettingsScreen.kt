@@ -17,34 +17,30 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,22 +48,31 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.StreamXApp
-import com.example.ui.theme.StreamXBorder
-import com.example.ui.theme.StreamXCyan
+import com.example.network.StreamXNetwork
+import com.example.ui.components.IosGroupedCard
+import com.example.ui.components.IosInsetDivider
+import com.example.ui.components.IosLargeTitleHeader
+import com.example.ui.components.IosSectionLabel
+import com.example.ui.components.IosSettingsRow
+import com.example.ui.components.IosSettingsSwitchRow
+import com.example.ui.motion.DisplayRefreshRate
+import com.example.ui.theme.IosBlue
+import com.example.ui.theme.IosIndigo
+import com.example.ui.theme.IosOrange
+import com.example.ui.theme.IosTeal
 import com.example.ui.theme.StreamXDarkBg
+import com.example.ui.theme.StreamXGreen
 import com.example.ui.theme.StreamXPink
 import com.example.ui.theme.StreamXPurple
 import com.example.ui.theme.StreamXRed
 import com.example.ui.theme.StreamXSurface
-import com.example.ui.theme.StreamXSurfaceElevated
-import com.example.ui.theme.StreamXSurfaceVariant
-import com.example.ui.theme.StreamXTextMuted
 import com.example.ui.theme.StreamXTextPrimary
 import com.example.ui.theme.StreamXTextSecondary
 import kotlinx.coroutines.launch
@@ -81,17 +86,20 @@ fun SettingsScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
-    // Preferences
     val preferredQuality by app.preferences.preferredQuality.collectAsState(initial = "1080p FHD")
     val playbackSpeed by app.preferences.playbackSpeed.collectAsState(initial = 1.0f)
     val autoPlayNext by app.preferences.autoPlayNext.collectAsState(initial = true)
     val subtitleLanguage by app.preferences.subtitleLanguage.collectAsState(initial = "English")
     val cellularDownloads by app.preferences.cellularDownloads.collectAsState(initial = false)
+    val downloadThreads by app.preferences.downloadThreads.collectAsState(initial = 4)
+    val highRefreshRate by app.preferences.highRefreshRate.collectAsState(initial = true)
 
-    // Dialog states
+    val maxHz = DisplayRefreshRate.detectedMaxHz
+
     var showQualityDialog by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showSubtitleDialog by remember { mutableStateOf(false) }
+    var showThreadsDialog by remember { mutableStateOf(false) }
     var showClearHistoryDialog by remember { mutableStateOf(false) }
     var showClearSearchDialog by remember { mutableStateOf(false) }
 
@@ -101,89 +109,102 @@ fun SettingsScreen(
             .background(StreamXDarkBg)
             .statusBarsPadding()
     ) {
-        // Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text(
-                    text = "Settings",
-                    color = StreamXTextPrimary,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "StreamX v3.4.0 • Android Native Edition",
-                    color = StreamXTextMuted,
-                    fontSize = 12.sp
-                )
-            }
-        }
+        IosLargeTitleHeader(title = "Settings")
 
         LazyColumn(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(22.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            // Section 1: Playback & Streaming
+            // Section 1: Performance & Network (ProMotion 120Hz + Parallel Downloads)
             item {
-                SettingsSectionHeader("Playback & Streaming")
-                Surface(
-                    color = StreamXSurface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, StreamXBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column {
-                        SettingsRow(
-                            icon = Icons.Default.HighQuality,
-                            title = "Preferred Video Quality",
-                            subtitle = preferredQuality,
-                            onClick = { showQualityDialog = true }
-                        )
-
-                        SettingsDivider()
-
-                        SettingsRow(
-                            icon = Icons.Default.Speed,
-                            title = "Default Playback Speed",
-                            subtitle = "${playbackSpeed}x",
-                            onClick = { showSpeedDialog = true }
-                        )
-
-                        SettingsDivider()
-
-                        SettingsSwitchRow(
-                            icon = Icons.Default.PlayCircle,
-                            title = "Auto-play Next Episode",
-                            subtitle = "Automatically load the next episode when current finishes",
-                            checked = autoPlayNext,
-                            onCheckedChange = {
-                                coroutineScope.launch {
-                                    app.preferences.setAutoPlayNext(it)
-                                }
+                IosSectionLabel("Performance & Network")
+                IosGroupedCard {
+                    IosSettingsSwitchRow(
+                        icon = Icons.Default.Bolt,
+                        iconBgColor = IosOrange,
+                        title = "High Refresh Rate (ProMotion)",
+                        subtitle = if (highRefreshRate) {
+                            "Active · Up to ${maxHz} Hz display output"
+                        } else {
+                            "Standard 60 Hz mode"
+                        },
+                        checked = highRefreshRate,
+                        onCheckedChange = { enabled ->
+                            coroutineScope.launch {
+                                app.preferences.setHighRefreshRate(enabled)
                             }
-                        )
-                    }
+                        }
+                    )
+
+                    IosInsetDivider()
+
+                    IosSettingsRow(
+                        icon = Icons.Default.Tune,
+                        iconBgColor = IosBlue,
+                        title = "Parallel Download Threads",
+                        value = "${downloadThreads}x",
+                        onClick = { showThreadsDialog = true }
+                    )
+
+                    IosInsetDivider()
+
+                    IosSettingsRow(
+                        icon = Icons.Default.Refresh,
+                        iconBgColor = IosTeal,
+                        title = "Reset Network & DNS Cache",
+                        subtitle = "Flush HTTP/2 pool, DNS cache, and API disk cache",
+                        onClick = {
+                            StreamXNetwork.resetNetworkCache()
+                            Toast.makeText(context, "Network cache cleared", Toast.LENGTH_SHORT).show()
+                        }
+                    )
                 }
             }
 
-            // Section 2: Subtitles
+            // Section 2: Playback
             item {
-                SettingsSectionHeader("Subtitles & Audio")
-                Surface(
-                    color = StreamXSurface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, StreamXBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    SettingsRow(
+                IosSectionLabel("Playback")
+                IosGroupedCard {
+                    IosSettingsRow(
+                        icon = Icons.Default.HighQuality,
+                        iconBgColor = IosIndigo,
+                        title = "Preferred Quality",
+                        value = preferredQuality,
+                        onClick = { showQualityDialog = true }
+                    )
+
+                    IosInsetDivider()
+
+                    IosSettingsRow(
+                        icon = Icons.Default.Speed,
+                        iconBgColor = StreamXPurple,
+                        title = "Default Speed",
+                        value = "${playbackSpeed}x",
+                        onClick = { showSpeedDialog = true }
+                    )
+
+                    IosInsetDivider()
+
+                    IosSettingsSwitchRow(
+                        icon = Icons.Default.PlayCircle,
+                        iconBgColor = StreamXGreen,
+                        title = "Auto-Play Next Episode",
+                        checked = autoPlayNext,
+                        onCheckedChange = {
+                            coroutineScope.launch {
+                                app.preferences.setAutoPlayNext(it)
+                            }
+                        }
+                    )
+
+                    IosInsetDivider()
+
+                    IosSettingsRow(
                         icon = Icons.Default.ClosedCaption,
-                        title = "Preferred Subtitle Language",
-                        subtitle = subtitleLanguage,
+                        iconBgColor = Color(0xFF636366),
+                        title = "Subtitle Language",
+                        value = subtitleLanguage,
                         onClick = { showSubtitleDialog = true }
                     )
                 }
@@ -191,115 +212,100 @@ fun SettingsScreen(
 
             // Section 3: Extensions & Downloads
             item {
-                SettingsSectionHeader("Extensions & Downloads")
-                Surface(
-                    color = StreamXSurface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, StreamXBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column {
-                        SettingsRow(
-                            icon = Icons.Default.Extension,
-                            title = "Extension & Repo Manager",
-                            subtitle = "Install, configure and manage authorized providers",
-                            onClick = onNavigateToExtensions
-                        )
+                IosSectionLabel("Library & Extensions")
+                IosGroupedCard {
+                    IosSettingsRow(
+                        icon = Icons.Default.Extension,
+                        iconBgColor = StreamXPink,
+                        title = "Extension Manager",
+                        subtitle = "Repositories & provider health",
+                        onClick = onNavigateToExtensions
+                    )
 
-                        SettingsDivider()
+                    IosInsetDivider()
 
-                        SettingsRow(
-                            icon = Icons.Default.Download,
-                            title = "Download Manager & Storage",
-                            subtitle = "Inspect downloaded files and storage allocation",
-                            onClick = onNavigateToDownloads
-                        )
+                    IosSettingsRow(
+                        icon = Icons.Default.Download,
+                        iconBgColor = IosBlue,
+                        title = "Downloads & Storage",
+                        subtitle = "Offline media & multi-thread queue",
+                        onClick = onNavigateToDownloads
+                    )
 
-                        SettingsDivider()
+                    IosInsetDivider()
 
-                        SettingsSwitchRow(
-                            icon = Icons.Default.NetworkCheck,
-                            title = "Download over Cellular",
-                            subtitle = "Allow downloads without Wi-Fi connection",
-                            checked = cellularDownloads,
-                            onCheckedChange = {
-                                coroutineScope.launch {
-                                    app.preferences.setCellularDownloads(it)
-                                }
+                    IosSettingsSwitchRow(
+                        icon = Icons.Default.NetworkCheck,
+                        iconBgColor = StreamXGreen,
+                        title = "Cellular Downloads",
+                        checked = cellularDownloads,
+                        onCheckedChange = {
+                            coroutineScope.launch {
+                                app.preferences.setCellularDownloads(it)
                             }
-                        )
-                    }
+                        }
+                    )
                 }
             }
 
-            // Section 4: Data & History
+            // Section 4: Data Maintenance
             item {
-                SettingsSectionHeader("Data & Storage Maintenance")
-                Surface(
-                    color = StreamXSurface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, StreamXBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column {
-                        SettingsRow(
-                            icon = Icons.Default.History,
-                            title = "Clear Watch History",
-                            subtitle = "Remove resume progress and history entries",
-                            onClick = { showClearHistoryDialog = true }
-                        )
+                IosSectionLabel("Storage & Privacy")
+                IosGroupedCard {
+                    IosSettingsRow(
+                        icon = Icons.Default.History,
+                        iconBgColor = StreamXRed,
+                        title = "Clear Watch History",
+                        onClick = { showClearHistoryDialog = true }
+                    )
 
-                        SettingsDivider()
+                    IosInsetDivider()
 
-                        SettingsRow(
-                            icon = Icons.Default.DeleteSweep,
-                            title = "Clear Search History",
-                            subtitle = "Reset search suggestions and queries",
-                            onClick = { showClearSearchDialog = true }
-                        )
-                    }
+                    IosSettingsRow(
+                        icon = Icons.Default.DeleteSweep,
+                        iconBgColor = IosOrange,
+                        title = "Clear Search History",
+                        onClick = { showClearSearchDialog = true }
+                    )
                 }
             }
 
-            // Section 5: About StreamX
+            // Section 5: About
             item {
-                SettingsSectionHeader("About StreamX")
-                Surface(
-                    color = StreamXSurface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, StreamXBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                IosSectionLabel("About")
+                IosGroupedCard {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(StreamXCyan),
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(
+                                        Brush.linearGradient(listOf(IosBlue, IosIndigo))
+                                    ),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "X",
-                                    color = StreamXDarkBg,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 20.sp
+                                    text = "S",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 22.sp
                                 )
                             }
 
-                            Spacer(modifier = Modifier.width(12.dp))
+                            Spacer(modifier = Modifier.width(14.dp))
 
                             Column {
                                 Text(
-                                    text = "StreamX Mobile",
+                                    text = "StreamX",
                                     color = StreamXTextPrimary,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "Version 3.4.0 (Build 3601)",
-                                    color = StreamXTextMuted,
-                                    fontSize = 12.sp
+                                    text = "Version 3.5 · ProMotion ${maxHz} Hz Engine",
+                                    color = StreamXTextSecondary,
+                                    fontSize = 13.sp
                                 )
                             }
                         }
@@ -307,130 +313,90 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.height(10.dp))
 
                         Text(
-                            text = "A mobile-first native Android streaming platform built with Kotlin, Jetpack Compose, AndroidX Media3 ExoPlayer, and Room Database. Designed for authorized streaming archives and open cinema repositories.",
+                            text = "Native streaming client featuring LibVLC hardware decoding, HTTP/2 pooled networking with DNS caching, and parallel segmented downloads.",
                             color = StreamXTextSecondary,
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(80.dp))
+                Spacer(modifier = Modifier.height(108.dp))
             }
         }
     }
 
-    // Quality Dialog
     if (showQualityDialog) {
-        val qualities = listOf("4K Ultra HD", "1080p FHD", "720p HD", "Auto Multi-Bitrate HLS")
-        AlertDialog(
-            onDismissRequest = { showQualityDialog = false },
-            containerColor = StreamXSurfaceElevated,
-            title = { Text("Preferred Video Quality", color = StreamXTextPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column {
-                    qualities.forEach { q ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    coroutineScope.launch {
-                                        app.preferences.setPreferredQuality(q)
-                                        showQualityDialog = false
-                                    }
-                                }
-                                .padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = q,
-                                color = if (preferredQuality == q) StreamXCyan else StreamXTextSecondary,
-                                fontWeight = if (preferredQuality == q) FontWeight.Bold else FontWeight.Normal
-                            )
-                        }
-                    }
+        IosOptionDialog(
+            title = "Preferred Quality",
+            options = listOf("4K Ultra HD", "1080p FHD", "720p HD", "Auto Multi-Bitrate HLS"),
+            selectedOption = preferredQuality,
+            onDismiss = { showQualityDialog = false },
+            onSelect = { q ->
+                coroutineScope.launch {
+                    app.preferences.setPreferredQuality(q)
+                    showQualityDialog = false
                 }
-            },
-            confirmButton = {}
+            }
         )
     }
 
-    // Speed Dialog
     if (showSpeedDialog) {
         val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-        AlertDialog(
-            onDismissRequest = { showSpeedDialog = false },
-            containerColor = StreamXSurfaceElevated,
-            title = { Text("Default Playback Speed", color = StreamXTextPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column {
-                    speeds.forEach { s ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    coroutineScope.launch {
-                                        app.preferences.setPlaybackSpeed(s)
-                                        showSpeedDialog = false
-                                    }
-                                }
-                                .padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "${s}x",
-                                color = if (playbackSpeed == s) StreamXCyan else StreamXTextSecondary,
-                                fontWeight = if (playbackSpeed == s) FontWeight.Bold else FontWeight.Normal
-                            )
-                        }
-                    }
+        IosOptionDialog(
+            title = "Default Playback Speed",
+            options = speeds.map { "${it}x" },
+            selectedOption = "${playbackSpeed}x",
+            onDismiss = { showSpeedDialog = false },
+            onSelect = { label ->
+                val chosen = label.removeSuffix("x").toFloatOrNull() ?: 1.0f
+                coroutineScope.launch {
+                    app.preferences.setPlaybackSpeed(chosen)
+                    showSpeedDialog = false
                 }
-            },
-            confirmButton = {}
+            }
         )
     }
 
-    // Subtitle Language Dialog
     if (showSubtitleDialog) {
-        val languages = listOf("English", "Spanish", "Japanese", "French", "German")
-        AlertDialog(
-            onDismissRequest = { showSubtitleDialog = false },
-            containerColor = StreamXSurfaceElevated,
-            title = { Text("Preferred Subtitle Language", color = StreamXTextPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column {
-                    languages.forEach { lang ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    coroutineScope.launch {
-                                        app.preferences.setSubtitleLanguage(lang)
-                                        showSubtitleDialog = false
-                                    }
-                                }
-                                .padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = lang,
-                                color = if (subtitleLanguage == lang) StreamXCyan else StreamXTextSecondary,
-                                fontWeight = if (subtitleLanguage == lang) FontWeight.Bold else FontWeight.Normal
-                            )
-                        }
-                    }
+        IosOptionDialog(
+            title = "Subtitle Language",
+            options = listOf("English", "Spanish", "Japanese", "French", "German", "Hindi"),
+            selectedOption = subtitleLanguage,
+            onDismiss = { showSubtitleDialog = false },
+            onSelect = { lang ->
+                coroutineScope.launch {
+                    app.preferences.setSubtitleLanguage(lang)
+                    showSubtitleDialog = false
                 }
-            },
-            confirmButton = {}
+            }
         )
     }
 
-    // Clear Watch History confirmation
+    if (showThreadsDialog) {
+        val threadOptions = listOf("1x (Standard)", "2x (Fast)", "4x (Recommended)", "8x (Maximum)")
+        val currentLabel = threadOptions.firstOrNull { it.startsWith("${downloadThreads}x") } ?: "4x (Recommended)"
+        IosOptionDialog(
+            title = "Parallel Download Threads",
+            options = threadOptions,
+            selectedOption = currentLabel,
+            onDismiss = { showThreadsDialog = false },
+            onSelect = { label ->
+                val count = label.substringBefore("x").toIntOrNull() ?: 4
+                coroutineScope.launch {
+                    app.preferences.setDownloadThreads(count)
+                    showThreadsDialog = false
+                }
+            }
+        )
+    }
+
     if (showClearHistoryDialog) {
         AlertDialog(
             onDismissRequest = { showClearHistoryDialog = false },
-            containerColor = StreamXSurfaceElevated,
+            containerColor = StreamXSurface,
+            shape = RoundedCornerShape(22.dp),
             title = { Text("Clear Watch History?", color = StreamXTextPrimary, fontWeight = FontWeight.Bold) },
-            text = { Text("This will delete all saved continue-watching progress.", color = StreamXTextSecondary) },
+            text = { Text("This will remove all continue-watching progress.", color = StreamXTextSecondary) },
             confirmButton = {
                 Button(
                     onClick = {
@@ -440,24 +406,25 @@ fun SettingsScreen(
                             Toast.makeText(context, "Watch history cleared", Toast.LENGTH_SHORT).show()
                         }
                     },
+                    shape = RoundedCornerShape(20.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = StreamXRed)
                 ) {
-                    Text("Clear All", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Clear", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showClearHistoryDialog = false }) {
-                    Text("Cancel", color = StreamXTextSecondary)
+                    Text("Cancel", color = IosBlue)
                 }
             }
         )
     }
 
-    // Clear Search History confirmation
     if (showClearSearchDialog) {
         AlertDialog(
             onDismissRequest = { showClearSearchDialog = false },
-            containerColor = StreamXSurfaceElevated,
+            containerColor = StreamXSurface,
+            shape = RoundedCornerShape(22.dp),
             title = { Text("Clear Search History?", color = StreamXTextPrimary, fontWeight = FontWeight.Bold) },
             text = { Text("This will erase all recent search queries.", color = StreamXTextSecondary) },
             confirmButton = {
@@ -469,14 +436,15 @@ fun SettingsScreen(
                             Toast.makeText(context, "Search history cleared", Toast.LENGTH_SHORT).show()
                         }
                     },
+                    shape = RoundedCornerShape(20.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = StreamXRed)
                 ) {
-                    Text("Clear", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Clear", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showClearSearchDialog = false }) {
-                    Text("Cancel", color = StreamXTextSecondary)
+                    Text("Cancel", color = IosBlue)
                 }
             }
         )
@@ -484,118 +452,57 @@ fun SettingsScreen(
 }
 
 @Composable
-fun SettingsSectionHeader(title: String) {
-    Text(
-        text = title,
-        color = StreamXCyan,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
-    )
-}
-
-@Composable
-fun SettingsRow(
-    icon: ImageVector,
+private fun IosOptionDialog(
     title: String,
-    subtitle: String,
-    onClick: () -> Unit
+    options: List<String>,
+    selectedOption: String,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = StreamXCyan,
-            modifier = Modifier.size(22.dp)
-        )
-
-        Spacer(modifier = Modifier.width(14.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                color = StreamXTextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = subtitle,
-                color = StreamXTextMuted,
-                fontSize = 12.sp
-            )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = StreamXSurface,
+        shape = RoundedCornerShape(22.dp),
+        title = {
+            Text(title, color = StreamXTextPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        },
+        text = {
+            Column {
+                options.forEachIndexed { index, option ->
+                    val isSelected = option == selectedOption
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(option) }
+                            .padding(vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = option,
+                            color = if (isSelected) IosBlue else StreamXTextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = IosBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    if (index < options.lastIndex) {
+                        IosInsetDivider(startIndent = 0.dp)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = IosBlue, fontWeight = FontWeight.SemiBold)
+            }
         }
-
-        Icon(
-            imageVector = Icons.Default.ChevronRight,
-            contentDescription = null,
-            tint = StreamXTextMuted,
-            modifier = Modifier.size(18.dp)
-        )
-    }
-}
-
-@Composable
-fun SettingsSwitchRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = StreamXCyan,
-            modifier = Modifier.size(22.dp)
-        )
-
-        Spacer(modifier = Modifier.width(14.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                color = StreamXTextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = subtitle,
-                color = StreamXTextMuted,
-                fontSize = 12.sp
-            )
-        }
-
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = StreamXCyan,
-                checkedTrackColor = StreamXCyan.copy(alpha = 0.4f),
-                uncheckedThumbColor = StreamXTextMuted,
-                uncheckedTrackColor = StreamXSurfaceVariant
-            )
-        )
-    }
-}
-
-@Composable
-fun SettingsDivider() {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(0.5.dp)
-            .background(StreamXBorder)
     )
 }
