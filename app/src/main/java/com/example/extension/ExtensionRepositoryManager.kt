@@ -1399,7 +1399,7 @@ class ExtensionRepositoryManager(
             }
             val mergedHeaders = LinkedHashMap<String, String>()
             try {
-                mergedHeaders.putAll(link.allHeaders)
+                mergedHeaders.putAll(link.getAllHeaders())
             } catch (_: Throwable) {
                 mergedHeaders.putAll(link.headers)
             }
