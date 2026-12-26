@@ -344,25 +344,20 @@ fun StreamXMainApp() {
                                     }
                                 },
                                 onNextEpisode = { nextEp ->
-                                    coroutineScope.launch {
-                                        val sources = app.extensionManager
-                                            .resolveSources(screen.media, nextEp)
-                                            .getOrDefault(emptyList())
-                                        screenStack = screenStack.dropLast(1) +
-                                            StreamXScreen.Player(screen.media, nextEp, sources, 0L)
-                                    }
+                                    val cached = app.extensionManager.getCachedSources(screen.media.id, nextEp.id)
+                                    screenStack = screenStack.dropLast(1) +
+                                        StreamXScreen.Player(screen.media, nextEp, cached, 0L)
                                 },
                                 onPreviousEpisode = { prevEp ->
-                                    coroutineScope.launch {
-                                        val sources = app.extensionManager
-                                            .resolveSources(screen.media, prevEp)
-                                            .getOrDefault(emptyList())
-                                        screenStack = screenStack.dropLast(1) +
-                                            StreamXScreen.Player(screen.media, prevEp, sources, 0L)
-                                    }
+                                    val cached = app.extensionManager.getCachedSources(screen.media.id, prevEp.id)
+                                    screenStack = screenStack.dropLast(1) +
+                                        StreamXScreen.Player(screen.media, prevEp, cached, 0L)
                                 },
                                 onResolveSources = {
                                     app.extensionManager.resolveSources(screen.media, screen.episode)
+                                },
+                                onResolveSourcesStreaming = {
+                                    app.extensionManager.resolveSourcesStreaming(screen.media, screen.episode)
                                 },
                                 onClosePlayer = { popBack() }
                             )

@@ -929,6 +929,59 @@ class ExtensionRepositoryManager(
         }
     }
 
+    private data class CachedSources(val sources: List<StreamSource>, val savedAtMs: Long)
+    private val sourcesCache = ConcurrentHashMap<String, CachedSources>()
+    private val subtitlesCache = ConcurrentHashMap<String, List<SubtitleTrack>>()
+    private val SOURCES_CACHE_TTL_MS = 5L * 60L * 1000L
+
+    fun getCachedSources(mediaId: String, episodeId: String): List<StreamSource> {
+        val key = "$mediaId::$episodeId"
+        val entry = sourcesCache[key] ?: return emptyList()
+        return if (System.currentTimeMillis() - entry.savedAtMs < SOURCES_CACHE_TTL_MS) entry.sources else emptyList()
+    }
+
+    fun getCachedSubtitles(mediaId: String, episodeId: String): List<SubtitleTrack> =
+        subtitlesCache["$mediaId::$episodeId"].orEmpty()
+
+    /**
+     * CloudStream-style streaming source resolver.
+     * Emits each playable [StreamSource] immediately as extractors respond, while caching the
+     * full list for instant replays and episode switching.
+     */
+    fun resolveSourcesStreaming(
+        media: MediaItem,
+        episode: com.example.model.Episode
+    ): Flow<StreamSource> = channelFlow {
+        val key = "${media.id}::${episode.id}"
+        if (episode.streamSources.isNotEmpty()) {
+            episode.streamSources.forEach { send(it) }
+            return@channelFlow
+        }
+        val cached = getCachedSources(media.id, episode.id)
+        if (cached.isNotEmpty()) {
+            cached.forEach { send(it) }
+            return@channelFlow
+        }
+        val provider = registry[media.providerId]
+            ?: throw ProviderResolutionException(
+                "Provider '${media.providerName.ifBlank { media.providerId }}' is not registered."
+            )
+
+        val collected = Collections.synchronizedList(mutableListOf<StreamSource>())
+        val seenUrls = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
+        provider.getEpisodeSourcesStreaming(media, episode).collect { source ->
+            if (source.url.isNotBlank() && seenUrls.add(source.url)) {
+                collected.add(source)
+                send(source)
+            }
+        }
+
+        if (collected.isNotEmpty()) {
+            sourcesCache[key] = CachedSources(collected.toList(), System.currentTimeMillis())
+        }
+    }
+
     suspend fun resolveSources(media: MediaItem, episode: com.example.model.Episode): Result<List<StreamSource>> =
         withContext(Dispatchers.IO) {
             val provider = registry[media.providerId]
@@ -941,6 +994,10 @@ class ExtensionRepositoryManager(
             if (episode.streamSources.isNotEmpty()) {
                 return@withContext Result.success(episode.streamSources)
             }
+            val cached = getCachedSources(media.id, episode.id)
+            if (cached.isNotEmpty()) {
+                return@withContext Result.success(cached)
+            }
             try {
                 val fetchedSources = provider.getEpisodeSources(media, episode)
                 if (fetchedSources.isEmpty()) {
@@ -950,6 +1007,8 @@ class ExtensionRepositoryManager(
                         )
                     )
                 } else {
+                    sourcesCache["${media.id}::${episode.id}"] =
+                        CachedSources(fetchedSources, System.currentTimeMillis())
                     Result.success(fetchedSources)
                 }
             } catch (e: Exception) {
@@ -1290,12 +1349,69 @@ class ExtensionRepositoryManager(
             }
         }
 
+        override fun getEpisodeSourcesStreaming(media: MediaItem, episode: Episode): Flow<StreamSource> = channelFlow {
+            val targetData = episode.contentId.ifBlank { media.contentId }
+            Log.d("Cs3ProviderAdapter", "[Sources STREAM] Starting loadLinks via '${mainApi.name}' for: '$targetData'")
+            val counter = java.util.concurrent.atomic.AtomicInteger(0)
+            val subtitles = Collections.synchronizedList(mutableListOf<SubtitleTrack>())
+
+            try {
+                mainApi.loadLinks(
+                    data = targetData,
+                    isCasting = false,
+                    subtitleCallback = { sub ->
+                        val subUrl = sub.url
+                        val lang = sub.lang
+                        if (subUrl.isNotBlank()) {
+                            subtitles.add(
+                                SubtitleTrack(
+                                    id = "sub_${subtitles.size + 1}",
+                                    label = lang.ifBlank { "Subtitle ${subtitles.size + 1}" },
+                                    language = lang,
+                                    url = subUrl,
+                                    isDefault = subtitles.isEmpty()
+                                )
+                            )
+                        }
+                    },
+                    callback = { link ->
+                        val url = link.url
+                        if (url.isNotBlank()) {
+                            val idx = counter.incrementAndGet()
+                            val qualityName = when (link.quality) {
+                                1080 -> "1080p"
+                                720 -> "720p"
+                                480 -> "480p"
+                                360 -> "360p"
+                                2160 -> "4K"
+                                else -> if (link.quality > 0) "${link.quality}p" else "Auto"
+                            }
+                            val formatName = if (link.isM3u8) "HLS" else "MP4"
+                            val source = StreamSource(
+                                id = "src_$idx",
+                                name = link.name.ifBlank { mainApi.name },
+                                quality = qualityName,
+                                url = url,
+                                format = formatName,
+                                isAuthorized = true,
+                                providerName = mainApi.name,
+                                headers = link.headers ?: emptyMap()
+                            )
+                            trySend(source)
+                        }
+                    }
+                )
+            } catch (e: Throwable) {
+                Log.e("Cs3ProviderAdapter", "[Sources STREAM ERROR] '${mainApi.name}': ${e.message}", e)
+            }
+        }
+
         override suspend fun getEpisodeSources(media: MediaItem, episode: Episode): List<StreamSource> = withContext(Dispatchers.IO) {
             try {
                 val targetData = episode.contentId.ifBlank { media.contentId }
                 Log.d("Cs3ProviderAdapter", "[Sources] Resolving links via MainAPI '${mainApi.name}' for: '$targetData'")
-                val sources = mutableListOf<StreamSource>()
-                val subtitles = mutableListOf<SubtitleTrack>()
+                val sources = Collections.synchronizedList(mutableListOf<StreamSource>())
+                val subtitles = Collections.synchronizedList(mutableListOf<SubtitleTrack>())
 
                 val success = mainApi.loadLinks(
                     data = targetData,
@@ -1344,7 +1460,7 @@ class ExtensionRepositoryManager(
                 )
 
                 Log.d("Cs3ProviderAdapter", "[Sources SUCCESS] loadLinks for '${mainApi.name}' (success=$success) returned ${sources.size} source(s), ${subtitles.size} subtitle(s)")
-                sources
+                sources.toList()
             } catch (e: Throwable) {
                 Log.e("Cs3ProviderAdapter", "[Sources ERROR] MainAPI '${mainApi.name}' loadLinks failed: ${e.message}", e)
                 emptyList()

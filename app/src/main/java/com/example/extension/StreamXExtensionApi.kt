@@ -98,6 +98,15 @@ interface ContentProviderPlugin {
 
     suspend fun getEpisodeSources(media: MediaItem, episode: Episode): List<StreamSource>
 
+    /**
+     * CloudStream-style progressive source resolution: emits each [StreamSource] as soon as it is
+     * extracted so the player can open immediately and support "Skip Loading".
+     */
+    fun getEpisodeSourcesStreaming(media: MediaItem, episode: Episode): kotlinx.coroutines.flow.Flow<StreamSource> =
+        kotlinx.coroutines.flow.flow {
+            getEpisodeSources(media, episode).forEach { emit(it) }
+        }
+
     suspend fun healthCheck(): ProviderHealthResult
 }
 

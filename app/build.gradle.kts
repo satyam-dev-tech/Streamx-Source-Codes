@@ -30,6 +30,11 @@ android {
     buildConfigField("String", "OMDB_API_KEY", "\"$omdbApiKey\"")
     buildConfigField("String", "MDBLIST_API_KEY", "\"$mdblistApiKey\"")
 
+    // Target all real Android phones (64-bit + 32-bit ARM) and omit x86/x86_64 emulator bloat
+    ndk {
+      abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+    }
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -75,6 +80,11 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  packaging {
+    jniLibs {
+      useLegacyPackaging = true
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
@@ -118,10 +128,12 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
   implementation(libs.androidx.media3.exoplayer)
+  implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
+  implementation("androidx.media3:media3-exoplayer-dash:1.5.1")
+  implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.common)
   implementation("com.github.anilbeesetti:nextlib:0.8.4")
-  implementation("org.videolan.android:libvlc-all:3.6.0-eap5")
 
   // CloudStream 3 runtime for .cs3 plugin execution
   implementation("com.github.recloudstream.cloudstream:library:4.8.0")

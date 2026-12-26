@@ -220,16 +220,14 @@ fun HomeScreen(
                                         }
                                     },
                                     onPlayClick = { item ->
-                                        coroutineScope.launch {
-                                            val episode = item.episodes.firstOrNull()
-                                            if (episode == null) {
-                                                onNavigateToDetails(item.id)
-                                            } else {
-                                                val sources = app.extensionManager
-                                                    .resolveSources(item, episode)
-                                                    .getOrDefault(emptyList())
-                                                onPlayMedia(item, episode, sources, 0L)
+                                        val episode = item.episodes.firstOrNull()
+                                        if (episode == null) {
+                                            onNavigateToDetails(item.id)
+                                        } else {
+                                            val cached = episode.streamSources.ifEmpty {
+                                                app.extensionManager.getCachedSources(item.id, episode.id)
                                             }
+                                            onPlayMedia(item, episode, cached, 0L)
                                         }
                                     },
                                     onDetailsClick = { onNavigateToDetails(it.id) }

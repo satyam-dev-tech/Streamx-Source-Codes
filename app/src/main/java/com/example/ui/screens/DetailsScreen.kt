@@ -105,22 +105,12 @@ fun DetailsScreen(
     var sourceError by remember { mutableStateOf<String?>(null) }
 
     fun playWithResolvedSources(media: MediaItem, episode: Episode, resumePos: Long) {
-        if (isResolvingSources) return
-        coroutineScope.launch {
-            isResolvingSources = true
-            sourceError = null
-            val result = app.extensionManager.resolveSources(media, episode)
-            isResolvingSources = false
-            result.onSuccess { sources ->
-                if (sources.isEmpty()) {
-                    sourceError = "The provider returned no playable media for this episode."
-                } else {
-                    onPlayEpisode(media, episode, sources, resumePos)
-                }
-            }.onFailure { err ->
-                sourceError = err.message ?: "Failed to resolve stream sources from provider."
-            }
+        sourceError = null
+        // CloudStream-style instant open: hand off cached links (if any) and stream remaining links live inside the player.
+        val cached = episode.streamSources.ifEmpty {
+            app.extensionManager.getCachedSources(media.id, episode.id)
         }
+        onPlayEpisode(media, episode, cached, resumePos)
     }
 
     // Observe Bookmarks State

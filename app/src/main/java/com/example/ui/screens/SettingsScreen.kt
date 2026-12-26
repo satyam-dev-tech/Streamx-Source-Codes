@@ -313,7 +313,7 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.height(10.dp))
 
                         Text(
-                            text = "Native streaming client featuring LibVLC hardware decoding, HTTP/2 pooled networking with DNS caching, and parallel segmented downloads.",
+                            text = "Native streaming client featuring CloudStream-style Media3 ExoPlayer + NextLib FFmpeg decoding, instant Skip Loading, HTTP/2 pooled networking with DNS caching, and parallel segmented downloads.",
                             color = StreamXTextSecondary,
                             fontSize = 13.sp,
                             lineHeight = 18.sp
