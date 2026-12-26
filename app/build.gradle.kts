@@ -132,6 +132,7 @@ dependencies {
 
   // CloudStream 3 runtime for .cs3 plugin execution
   implementation("com.github.recloudstream.cloudstream:library:4.8.0")
+  implementation("com.fasterxml.jackson.core:jackson-databind:2.13.1")
   // Note: CloudStream library is GPL-3.0. Packaged into app to minimize linking issues.
   // See licensing report for details.
   implementation(libs.androidx.work.runtime.ktx)
