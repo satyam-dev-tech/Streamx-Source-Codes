@@ -30,11 +30,6 @@ android {
     buildConfigField("String", "OMDB_API_KEY", "\"$omdbApiKey\"")
     buildConfigField("String", "MDBLIST_API_KEY", "\"$mdblistApiKey\"")
 
-    // Target all real Android phones (64-bit + 32-bit ARM) and omit x86/x86_64 emulator bloat
-    ndk {
-      abiFilters += listOf("arm64-v8a", "armeabi-v7a")
-    }
-
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -82,7 +77,7 @@ android {
   testOptions { unitTests { isIncludeAndroidResources = true } }
   packaging {
     jniLibs {
-      useLegacyPackaging = true
+      useLegacyPackaging = false
     }
   }
   dependenciesInfo {

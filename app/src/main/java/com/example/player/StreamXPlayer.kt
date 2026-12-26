@@ -17,18 +17,23 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,6 +41,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -66,8 +72,6 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -85,12 +89,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -341,11 +349,9 @@ fun StreamXPlayerScreen(
         }
     }
 
-    // Build shared ExoPlayer with NextLib FFmpeg + fast LoadControl + OkHttp HTTP/2 pool
+    // Build shared ExoPlayer with FFmpeg audio-first factory (guaranteed 4K/1080p sound) + fast LoadControl + OkHttp HTTP/2 pool
     val exoPlayer = remember {
-        val renderersFactory = NextRenderersFactory(context)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-            .setEnableDecoderFallback(true)
+        val renderersFactory = StreamXRenderersFactory(context)
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
@@ -369,6 +375,14 @@ fun StreamXPlayerScreen(
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
             .build()
+            .apply {
+                volume = 1.0f
+                trackSelectionParameters = trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                    .setForceLowestBitrate(false)
+                    .build()
+            }
     }
 
     // Play a given source inside the SAME live ExoPlayer instance (instant 4K switch!)
@@ -540,6 +554,16 @@ fun StreamXPlayerScreen(
                 }
                 audioTracks = aList
                 subtitleTracks = sList
+
+                // Safety net: if a 4K/1080p stream has supported audio tracks but none is selected, select the first one automatically.
+                if (aList.isNotEmpty() && aList.none { it.isSelected }) {
+                    val first = aList.first()
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                        .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                        .setOverrideForType(TrackSelectionOverride(first.group, first.trackIndex))
+                        .build()
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -593,9 +617,9 @@ fun StreamXPlayerScreen(
         }
     }
 
-    // Auto-hide controls after 3.8s
-    LaunchedEffect(showControls, controlsHideKey, isPlaying) {
-        if (showControls && isPlaying && !isLocked &&
+    // Auto-hide controls after 3.8s (paused smoothly while scrubbing the seekbar)
+    LaunchedEffect(showControls, controlsHideKey, isPlaying, isDraggingSlider) {
+        if (showControls && isPlaying && !isLocked && !isDraggingSlider &&
             !showSourcesSheet && !showAudioSheet && !showSubtitleSheet && !showSpeedSheet
         ) {
             delay(3_800)
@@ -1043,47 +1067,51 @@ fun StreamXPlayerScreen(
                             .padding(horizontal = 24.dp, vertical = 12.dp)
                             .align(Alignment.BottomCenter)
                     ) {
-                        val displayPos = if (isDraggingSlider) sliderDragMs else currentPositionMs
                         val duration = totalDurationMs.coerceAtLeast(1L)
+                        val progressFraction = (currentPositionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                        val bufferedFraction = (bufferedPositionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+
+                        MinimalIosSeekbar(
+                            progress = progressFraction,
+                            buffered = bufferedFraction,
+                            durationMs = totalDurationMs,
+                            onDragStateChange = { dragging ->
+                                isDraggingSlider = dragging
+                                if (!dragging) {
+                                    controlsHideKey = System.currentTimeMillis()
+                                }
+                            },
+                            onSeekCommitted = { targetMs ->
+                                exoPlayer.seekTo(targetMs)
+                                currentPositionMs = targetMs
+                                sliderDragMs = targetMs
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp)
+                        )
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = formatPlayerTime(displayPos),
-                                color = Color.White,
-                                fontSize = 12.sp,
+                                text = formatPlayerTime(if (isDraggingSlider) sliderDragMs else currentPositionMs),
+                                color = Color.White.copy(alpha = 0.88f),
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium
-                            )
-                            Slider(
-                                value = (displayPos.toFloat() / duration.toFloat()).coerceIn(0f, 1f),
-                                onValueChange = { frac ->
-                                    isDraggingSlider = true
-                                    sliderDragMs = (frac * duration).toLong()
-                                    controlsHideKey = System.currentTimeMillis()
-                                },
-                                onValueChangeFinished = {
-                                    exoPlayer.seekTo(sliderDragMs)
-                                    currentPositionMs = sliderDragMs
-                                    isDraggingSlider = false
-                                },
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Color.White,
-                                    activeTrackColor = Color.White,
-                                    inactiveTrackColor = Color(0x44FFFFFF)
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 10.dp)
                             )
                             Text(
                                 text = formatPlayerTime(totalDurationMs),
                                 color = StreamXTextSecondary,
-                                fontSize = 12.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium
                             )
                         }
+
+                        Spacer(modifier = Modifier.height(6.dp))
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1336,6 +1364,151 @@ private fun PlayerActionPill(
         Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(18.dp))
         Spacer(modifier = Modifier.width(5.dp))
         Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+/**
+ * Minimal Apple TV+ / iOS style seekbar with zero shivering:
+ * - Slim 3.5.dp rounded hairline track at rest (shows buffered range subtly), swells to 7.dp when dragged
+ * - Drag state is 100% finger-locked in local state (ignores player position ticks until release)
+ * - Shows a crisp floating time bubble above the finger while scrubbing
+ * - Single clean seek commit on release / tap-anywhere-to-seek
+ */
+@Composable
+private fun MinimalIosSeekbar(
+    progress: Float,
+    buffered: Float,
+    durationMs: Long,
+    onDragStateChange: (Boolean) -> Unit,
+    onSeekCommitted: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(progress) }
+
+    val displayedFraction = if (isDragging) dragFraction else progress.coerceIn(0f, 1f)
+    val trackHeight by animateDpAsState(
+        targetValue = if (isDragging) 7.dp else 3.5.dp,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 500f),
+        label = "seekbar_track_height"
+    )
+
+    BoxWithConstraints(
+        modifier = modifier
+            .height(34.dp)
+            .pointerInput(durationMs) {
+                detectTapGestures { offset ->
+                    if (size.width <= 0 || durationMs <= 0L) return@detectTapGestures
+                    val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                    onSeekCommitted((frac * durationMs).toLong())
+                }
+            }
+            .pointerInput(durationMs) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        if (size.width <= 0) return@detectHorizontalDragGestures
+                        isDragging = true
+                        onDragStateChange(true)
+                        dragFraction = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                    },
+                    onDragEnd = {
+                        isDragging = false
+                        onDragStateChange(false)
+                        if (durationMs > 0L) {
+                            onSeekCommitted((dragFraction * durationMs).toLong())
+                        }
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                        onDragStateChange(false)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        if (size.width <= 0) return@detectHorizontalDragGestures
+                        dragFraction = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        val barWidthPx = with(density) { maxWidth.toPx() }
+        val trackHeightPx = with(density) { trackHeight.toPx() }
+
+        // Floating minimal time bubble while holding/dragging
+        if (isDragging && durationMs > 0L) {
+            val bubbleWidthDp = 56.dp
+            val centerOffsetDp = maxWidth * displayedFraction
+            val clampedX = (centerOffsetDp - bubbleWidthDp / 2).coerceIn(0.dp, (maxWidth - bubbleWidthDp).coerceAtLeast(0.dp))
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset(x = clampedX, y = (-26).dp)
+                    .width(bubbleWidthDp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xD91C1C1E))
+                    .border(0.5.dp, Color(0x44FFFFFF), RoundedCornerShape(10.dp))
+                    .padding(vertical = 3.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = formatPlayerTime((displayedFraction * durationMs).toLong()),
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+        }
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(18.dp)
+        ) {
+            val cy = size.height / 2f
+            val top = cy - trackHeightPx / 2f
+            val radius = CornerRadius(trackHeightPx / 2f, trackHeightPx / 2f)
+
+            // 1. Remaining track
+            drawRoundRect(
+                color = Color(0x40FFFFFF),
+                topLeft = Offset(0f, top),
+                size = Size(barWidthPx, trackHeightPx),
+                cornerRadius = radius
+            )
+
+            // 2. Buffered progress
+            val bufW = (barWidthPx * buffered.coerceIn(0f, 1f))
+            if (bufW > 0f) {
+                drawRoundRect(
+                    color = Color(0x55FFFFFF),
+                    topLeft = Offset(0f, top),
+                    size = Size(bufW, trackHeightPx),
+                    cornerRadius = radius
+                )
+            }
+
+            // 3. Played progress (crisp pure white)
+            val playedW = (barWidthPx * displayedFraction).coerceIn(0f, barWidthPx)
+            if (playedW > 0f) {
+                drawRoundRect(
+                    color = Color.White,
+                    topLeft = Offset(0f, top),
+                    size = Size(playedW, trackHeightPx),
+                    cornerRadius = radius
+                )
+            }
+
+            // 4. Minimal glowing dot only while dragging (pure minimal look at rest!)
+            if (isDragging) {
+                drawCircle(
+                    color = Color.White,
+                    radius = (trackHeightPx * 0.92f).coerceAtLeast(6f),
+                    center = Offset(playedW.coerceIn(0f, barWidthPx), cy)
+                )
+            }
+        }
     }
 }
 

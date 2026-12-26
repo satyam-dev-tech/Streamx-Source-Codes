@@ -60,6 +60,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -85,7 +87,9 @@ import com.example.ui.components.ContinueWatchingCard
 import com.example.ui.components.HorizontalMediaRow
 import com.example.ui.components.IosSegmentedControl
 import com.example.ui.components.StreamXHeader
+import com.example.ui.motion.AmbientPalette
 import com.example.ui.motion.IosMotion
+import com.example.ui.motion.PosterAmbientColorExtractor
 import com.example.ui.motion.iosPressable
 import com.example.ui.theme.IosBlue
 import com.example.ui.theme.IosGlassBorderBrush
@@ -126,8 +130,30 @@ fun HomeScreen(
         .collectAsState(initial = emptyList())
     val bookmarkedIds = remember(bookmarks) { bookmarks.map { it.mediaId }.toSet() }
 
+    val context = LocalContext.current
     val categories = remember { listOf("For You", "Movies", "TV Shows", "Anime") }
     var selectedCategoryIndex by remember { mutableIntStateOf(0) }
+
+    // Dynamic ambient lighting synced to the active auto-advancing hero poster
+    var activeHeroPosterUrl by remember { mutableStateOf("") }
+    var ambientPalette by remember { mutableStateOf(AmbientPalette.Default) }
+
+    LaunchedEffect(activeHeroPosterUrl) {
+        if (activeHeroPosterUrl.isNotBlank()) {
+            ambientPalette = PosterAmbientColorExtractor.extract(context, activeHeroPosterUrl)
+        }
+    }
+
+    val animatedAmbientPrimary by animateColorAsState(
+        targetValue = ambientPalette.primary,
+        animationSpec = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
+        label = "home_ambient_primary"
+    )
+    val animatedAmbientSecondary by animateColorAsState(
+        targetValue = ambientPalette.secondary,
+        animationSpec = tween(durationMillis = 1300, easing = FastOutSlowInEasing),
+        label = "home_ambient_secondary"
+    )
 
     LaunchedEffect(registeredProviderCount) {
         isLoading = true
@@ -135,24 +161,57 @@ fun HomeScreen(
         isLoading = false
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(StreamXDarkBg)
-            .statusBarsPadding()
+            .drawBehind {
+                // Soft Apple TV+ dual radial ambient halo behind header & hero carousel
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            animatedAmbientPrimary.copy(alpha = 0.44f),
+                            animatedAmbientPrimary.copy(alpha = 0.16f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.25f, size.height * 0.22f),
+                        radius = size.width * 1.15f
+                    ),
+                    radius = size.width * 1.15f,
+                    center = Offset(size.width * 0.25f, size.height * 0.22f)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            animatedAmbientSecondary.copy(alpha = 0.36f),
+                            animatedAmbientSecondary.copy(alpha = 0.12f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.80f, size.height * 0.30f),
+                        radius = size.width * 1.05f
+                    ),
+                    radius = size.width * 1.05f,
+                    center = Offset(size.width * 0.80f, size.height * 0.30f)
+                )
+            }
     ) {
-        StreamXHeader(
-            onSearchClick = onNavigateToSearch,
-            onExtensionsClick = onNavigateToExtensions
-        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+        ) {
+            StreamXHeader(
+                onSearchClick = onNavigateToSearch,
+                onExtensionsClick = onNavigateToExtensions
+            )
 
-        // Authentic iOS Sliding Segmented Control
-        IosSegmentedControl(
-            items = categories,
-            selectedIndex = selectedCategoryIndex,
-            onItemSelected = { selectedCategoryIndex = it },
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
-        )
+            // Authentic iOS Sliding Segmented Control
+            IosSegmentedControl(
+                items = categories,
+                selectedIndex = selectedCategoryIndex,
+                onItemSelected = { selectedCategoryIndex = it },
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+            )
 
         if (isLoading) {
             Box(
@@ -200,6 +259,8 @@ fun HomeScreen(
                             item(key = "hero_$tabIndex") {
                                 FeaturedHeroSection(
                                     items = heroItems,
+                                    accentColor = animatedAmbientPrimary,
+                                    onActivePosterChanged = { url -> activeHeroPosterUrl = url },
                                     isBookmarked = { id -> bookmarkedIds.contains(id) },
                                     onToggleBookmark = { item ->
                                         coroutineScope.launch {
@@ -382,6 +443,7 @@ fun HomeScreen(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -504,6 +566,8 @@ private fun EmptyHomeState(
 @Composable
 private fun FeaturedHeroSection(
     items: List<MediaItem>,
+    accentColor: Color,
+    onActivePosterChanged: (String) -> Unit,
     isBookmarked: (String) -> Boolean,
     onToggleBookmark: (MediaItem) -> Unit,
     onPlayClick: (MediaItem) -> Unit,
@@ -519,6 +583,11 @@ private fun FeaturedHeroSection(
         initialPage = initialPage,
         pageCount = { virtualPageCount }
     )
+    val activeIdx = pagerState.currentPage % itemCount
+    val activeUrl = items.getOrNull(activeIdx)?.let { it.posterUrl.ifBlank { it.backdropUrl } }.orEmpty()
+    LaunchedEffect(activeUrl) {
+        if (activeUrl.isNotBlank()) onActivePosterChanged(activeUrl)
+    }
     val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(pagerState.settledPage, itemCount) {
@@ -782,8 +851,8 @@ private fun FeaturedHeroSection(
                     label = "dotWidth"
                 )
                 val dotColor by animateColorAsState(
-                    targetValue = if (isSelected) Color.White else Color(0x44FFFFFF),
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    targetValue = if (isSelected) androidx.compose.ui.graphics.lerp(Color.White, accentColor, 0.35f) else Color(0x44FFFFFF),
+                    animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
                     label = "dotColor"
                 )
 

@@ -49,33 +49,34 @@ jobs:
       - name: Build Debug APK
         run: |
           gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
-          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v3.6.0-ExoPlayer-LiquidGlass.apk
-          ls -lh StreamX-v3.6.0-ExoPlayer-LiquidGlass.apk
+          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v3.7.0-AudioFix-Seekbar-Ambient.apk
+          ls -lh StreamX-v3.7.0-AudioFix-Seekbar-Ambient.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v3.6.0-ExoPlayer-LiquidGlass-apk
-          path: StreamX-v3.6.0-ExoPlayer-LiquidGlass.apk
+          name: StreamX-v3.7.0-AudioFix-Seekbar-Ambient-apk
+          path: StreamX-v3.7.0-AudioFix-Seekbar-Ambient.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v3.6.0-slim-exo-liquid"
-          SIZE=$(du -h StreamX-v3.6.0-ExoPlayer-LiquidGlass.apk | cut -f1)
+          TAG="v3.7.0-audio-seekbar-ambient"
+          SIZE=$(du -h StreamX-v3.7.0-AudioFix-Seekbar-Ambient.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v3.6.0-ExoPlayer-LiquidGlass.apk --clobber
+            gh release upload "$TAG" StreamX-v3.7.0-AudioFix-Seekbar-Ambient.apk --clobber
           else
-            gh release create "$TAG" StreamX-v3.6.0-ExoPlayer-LiquidGlass.apk \
+            gh release create "$TAG" StreamX-v3.7.0-AudioFix-Seekbar-Ambient.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v3.6.0 — ExoPlayer, Skip Loading, Slim APK & Liquid Glass" \
-              --notes "### What's New
-          - **Replaced 180 MB LibVLC with CloudStream-style Media3 ExoPlayer + NextLib FFmpeg** (hardware 4K HDR/HEVC + AC3/EAC3/DTS/TrueHD/Opus audio)
-          - **Instant Play + CloudStream \"Skip Loading\"** button: player opens immediately (0ms), streams links live with quality badges, auto-starts quickly, and keeps loading 4K/backup links in background
-          - **Instant 4K / Source Switching** inside the same live player surface without losing timestamp
-          - **Much smaller universal phone APK** (\`$SIZE\`, down from \`239 MB\`! Supports both \`arm64-v8a\` and \`armeabi-v7a\` real phones)
-          - **iOS 26 Liquid Glass Hold-to-Drag Nav Bar** with watery stretch deformation, moving caustic sheen, optical icon magnification, and haptic ticks at 120 FPS"
+              --title "StreamX v3.7.0 — 4K/1080p Audio Fix, Minimal Seekbar & Dynamic Lighting" \
+              --notes "### Fixed & Upgraded
+          - **Fixed NO SOUND on 4K & 1080p streams:** Custom \`StreamXRenderersFactory\` puts real NextLib FFmpeg audio decoder FIRST (E-AC-3, Atmos, AC-3, DTS, DTS-HD, TrueHD, Opus, FLAC, AAC 5.1) while keeping hardware \`MediaCodec\` FIRST for 4K HDR video
+          - **Eliminated silent Dolby passthrough & surround muting:** PCM-only \`DefaultAudioSink\` + built-in clipping-free **5.1 / 7.1 → 2.0 stereo downmixer** with clear center-channel dialogue
+          - **Auto-selects first supported audio track** if a stream leaves audio unselected
+          - **Minimal zero-shiver Apple TV+ seekbar:** Custom \`Canvas\` track with finger-locked drag state (no Material Slider jitter, no auto-hide thrashing), floating time bubble, and tap-to-seek
+          - **Dynamic Ambient Lighting on Homepage:** Extracts dominant duo-tone colors from the active hero poster and smoothly cross-fades radial OLED glow as posters auto-advance or swipe
+          - **Universal fast-launch APK** (\`$SIZE\`, all 4 ABIs uncompressed for instant cold launch on phones, tablets, TVs, and emulators)"
           fi
