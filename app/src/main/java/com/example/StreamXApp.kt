@@ -29,6 +29,10 @@ class StreamXApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        try {
+            com.lagradost.cloudstream3.CloudStreamApp.context = applicationContext
+        } catch (_: Throwable) {
+        }
 
         installCrashLogger()
 

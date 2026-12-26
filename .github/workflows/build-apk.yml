@@ -49,41 +49,34 @@ jobs:
       - name: Build Debug APK
         run: |
           gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
-          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v3.10.0-CrashFix-ButterNav.apk
-          ls -lh StreamX-v3.10.0-CrashFix-ButterNav.apk
+          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v3.10.1-DataStore-Fix.apk
+          ls -lh StreamX-v3.10.1-DataStore-Fix.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v3.10.0-CrashFix-ButterNav-apk
-          path: StreamX-v3.10.0-CrashFix-ButterNav.apk
+          name: StreamX-v3.10.1-DataStore-Fix-apk
+          path: StreamX-v3.10.1-DataStore-Fix.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v3.10.0-crash-fix-butter-nav"
-          SIZE=$(du -h StreamX-v3.10.0-CrashFix-ButterNav.apk | cut -f1)
+          TAG="v3.10.1-datastore-fix"
+          SIZE=$(du -h StreamX-v3.10.1-DataStore-Fix.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v3.10.0-CrashFix-ButterNav.apk --clobber
+            gh release upload "$TAG" StreamX-v3.10.1-DataStore-Fix.apk --clobber
           else
-            gh release create "$TAG" StreamX-v3.10.0-CrashFix-ButterNav.apk \
+            gh release create "$TAG" StreamX-v3.10.1-DataStore-Fix.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v3.10.0 — Crash Fix & Ultra-Smooth 120/240 Hz Nav Bars" \
-              --notes "### Fixed & Upgraded
-          - **Startup crash hardening & diagnostics:**
-            - Added \`CoroutineExceptionHandler\` and \`catch (t: Throwable)\` around background plugin restoration in \`ExtensionRepositoryManager\` and \`DexClassLoader\` in \`Cs3PluginManager\` so a broken plugin or manifest can never crash the app on launch
-            - Deferred \`DisplayRefreshRate\` display-mode changes until after \`decorView\` attach and guarded \`StreamXNetwork.init\` & \`enableEdgeToEdge\`
-            - Added safe crash log capture + Copy/Dismiss dialog on next launch if an OEM-specific crash ever happens
-          - **Ultra-smooth zero-lag bottom & upper Liquid Glass nav bars:**
-            - Replaced per-touch \`scope.launch { snapTo(...) }\` coroutines with synchronous \`mutableFloatStateOf\` GPU-only tracking (**0 coroutine launches, 0 recompositions, 0 layout passes per drag frame**)
-            - Added density-aware \`touchSlop\` so taps are instant and hold-to-drag tracks 1:1 with the finger at 120/240 Hz
-            - Single cancellable spring settle job on release (no fighting springs)
-          - **Zero-lag tab switching & Home performance:**
-            - Root tabs stay warm in memory (inactive tabs skip layout, draw, and hit-testing) so switching tabs is instant with scroll positions preserved
-            - \`HomeScreen\` initializes synchronously from cached catalog (no spinner flash when switching back) and scopes ambient glow with \`drawWithCache\`
-          - Includes all v3.9.0 / v3.8.0 / v3.7.0 fixes (4K/1080p seek fix, clean shadow-free nav bars, FFmpeg audio-first + 5.1/7.1 downmix, HTTP/1.1 \`streamClient\`, minimal seekbar, Skip Loading, dynamic ambient lighting)
+              --title "StreamX v3.10.1 — Fixed Plugin Crash (CloudStream DataStore)" \
+              --notes "### Fixed
+          - **Fixed crash on open caused by \`NoClassDefFoundError: com.lagradost.cloudstream3.utils.DataStore\`** (triggered by \`Animekhor_v18.cs3\` / \`CfHostSession.cookiesFor\` on the OkHttp Dispatcher thread):
+            - Added full compatibility implementation of \`com.lagradost.cloudstream3.utils.DataStore\` (plus \`PreferenceDelegate\` and \`Editor\`) backed by \`SharedPreferences\` and CloudStream's \`mapper\` / \`AppUtils\`
+            - Added matching \`CloudStreamApp\` companion helpers (\`getKey\`, \`setKey\`, \`getKeyClass\`, \`setKeyClass\`, \`getKeys\`, \`removeKey\`, \`removeKeys\`, \`openBrowser\`)
+            - Initialized \`CloudStreamApp.context\` inside \`StreamXApp.onCreate()\` before background plugin restoration starts
+          - Includes all v3.10.0 improvements (ultra-smooth 120/240 Hz nav bars, warm tab switching, crash-log dialog, 4K/1080p seek fix, clean shadow-free nav bars, FFmpeg audio-first + stereo downmix, HTTP/1.1 \`streamClient\`, minimal seekbar, Skip Loading, dynamic ambient lighting)
           - APK Size: \`$SIZE\`"
           fi
