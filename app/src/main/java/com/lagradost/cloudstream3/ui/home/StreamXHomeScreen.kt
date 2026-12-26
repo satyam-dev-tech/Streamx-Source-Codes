@@ -118,6 +118,7 @@ internal fun StreamXHome(
     resume: (SearchResponse, View) -> Unit,
     profile: () -> Unit,
     search: (String) -> Unit,
+    settings: () -> Unit,
     extensions: () -> Unit,
     classic: () -> Unit,
     openPoster: (CatalogCard, View) -> Unit,
@@ -313,6 +314,9 @@ internal fun StreamXHome(
                                     }) {
                                         Icon(painterResource(R.drawable.ic_baseline_more_vert_24), null,
                                             Modifier.size(23.dp).rotate(90f), tint = Color.White)
+                                    }
+                                    GlassToolbarAction(stringResource(R.string.title_settings), reducedMotion, 3, toolbarDrag, { updateToolbarPress(3, it) }, settings) {
+                                        Icon(painterResource(R.drawable.settings_icon_outline), null, Modifier.size(21.dp), tint = Color.White)
                                     }
                                 }
                                 GlassToolbarMenu(

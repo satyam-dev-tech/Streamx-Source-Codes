@@ -115,24 +115,15 @@ abstract class BaseFetchButton(context: Context, attributeSet: AttributeSet) :
 
     open fun setProgress(downloadedBytes: Long, totalBytes: Long) {
         isZeroBytes = downloadedBytes == 0L
+        val boundId = currentMetaData.id
         progressBar.post {
-            val steps = 10000L
-            progressBar.max = steps.toInt()
-            // div by zero error and 1 byte off is ok impo
-
-            val progress = (downloadedBytes * steps / (totalBytes + 1L)).toInt()
-
-            val animation = ProgressBarAnimation(
-                progressBar,
-                progressBar.progress.toFloat(),
-                progress.toFloat()
-            ).apply {
-                fillAfter = true
-                duration =
-                    if (progress > progressBar.progress) // we don't want to animate backward changes in progress
-                        100
-                    else
-                        0L
+            if (currentMetaData.id != boundId) return@post
+            val steps = 10000
+            if (progressBar.max != steps) progressBar.max = steps
+            val progress = if (totalBytes <= 0) 0 else
+                (downloadedBytes.toDouble() / totalBytes * steps).toInt().coerceIn(0, steps)
+            if (progress != progressBar.progress) {
+                progressBar.setProgress(progress, progress > progressBar.progress && progressBar.isShown)
             }
 
             if (isZeroBytes) {
@@ -143,15 +134,22 @@ abstract class BaseFetchButton(context: Context, attributeSet: AttributeSet) :
                         val currentFormattedSizeString =
                             formatShortFileSize(context, downloadedBytes)
                         val totalFormattedSizeString = formatShortFileSize(context, totalBytes)
+                        isVisible = true
+                        val rate = VideoDownloadManager.bytesPerSecond(boundId)
+                        val speed = if (rate > 0L) " · ${formatShortFileSize(context, rate)}/s" else ""
+                        val remaining = if (rate > 0 && totalBytes > downloadedBytes)
+                            com.lagradost.cloudstream3.utils.downloader.DownloadUtils.getEstimatedTimeLeft(
+                                context, rate, downloadedBytes, totalBytes
+                            ) else ""
                         text =
                                 // if (isTextPercentage) "%d%%".format(setCurrentBytes * 100L / setTotalBytes) else
                             context?.getString(R.string.download_size_format)
-                                ?.format(currentFormattedSizeString, totalFormattedSizeString)
+                                ?.format(currentFormattedSizeString, totalFormattedSizeString).orEmpty() + speed + remaining
                     }
                 }
             }
 
-            progressBar.startAnimation(animation)
+
         }
     }
 

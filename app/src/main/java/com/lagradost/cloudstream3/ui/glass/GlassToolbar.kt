@@ -176,7 +176,7 @@ internal fun GlassToolbar(
         label = "toolbar tension",
     )
     val anchor by animateFloatAsState(
-        ((pressedAction ?: if (menuExpanded) 2 else 1) + .5f) / 3f,
+        ((pressedAction ?: if (menuExpanded) 2 else 1) + .5f) / 4f,
         if (reduced) snap() else spring(dampingRatio = .9f, stiffness = 650f),
         label = "toolbar touch position",
     )
@@ -214,7 +214,7 @@ internal fun GlassToolbar(
                     return@onDrawWithContent
                 }
                 val movement = if (reduced) Offset.Zero else drag.offset
-                val anchor = ((drag.action ?: 1) + .5f) / 3f
+                val anchor = ((drag.action ?: 1) + .5f) / 4f
                 val focalX = size.width * (if (rtl) 1f - anchor else anchor)
                 val left = (focalX + movement.x - size.height / 2f).coerceIn(-sideLimit, 0f)
                 val right = (focalX + movement.x + size.height / 2f)

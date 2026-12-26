@@ -5,6 +5,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OfflineIntegrityTest {
+    @Test fun validatesRangesBeforeWriting() {
+        assertTrue(validRange("bytes 20-39/100", 20, 40, 100))
+        assertTrue(validRange("bytes 40-99/100", 40, null, null))
+        assertFalse(validRange("bytes 0-19/100", 20, 40, 100))
+        assertFalse(validRange("bytes 20-39/101", 20, 40, 100))
+        assertFalse(validRange("bytes 20-38/100", 20, 40, 100))
+        assertFalse(validRange(null, 20, 40, 100))
+    }
     @Test fun legacyDownloadsRequireExactNonemptyLength() {
         assertTrue(completeLocalFile(5000, 5000))
         assertFalse(completeLocalFile(4999, 5000))

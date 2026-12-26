@@ -139,7 +139,13 @@ abstract class AbstractPlayerFragment<T : ViewBinding>(
         super.onPause()
     }
 
+    override fun onStart() {
+        super.onStart()
+        com.lagradost.cloudstream3.utils.downloader.VideoDownloadManager.playerVisibilityChanged(true)
+    }
+
     override fun onStop() {
+        com.lagradost.cloudstream3.utils.downloader.VideoDownloadManager.playerVisibilityChanged(false)
         playerHostView?.onStop()
         super.onStop()
     }

@@ -113,13 +113,23 @@ const val DOWNLOAD_CHANNEL_NAME = "Downloads"
 const val DOWNLOAD_CHANNEL_DESCRIPT = "The download notification channel"
 
 object VideoDownloadManager {
-    fun maxConcurrentDownloads(context: Context): Int =
+    // A visible player (including PiP) gets first use of the connection.
+    private val visiblePlayers = java.util.concurrent.atomic.AtomicInteger()
+    fun playerVisibilityChanged(visible: Boolean) {
+        val count = visiblePlayers.addAndGet(if (visible) 1 else -1)
+        if (count == if (visible) 1 else 0) DownloadQueueManager.forceRefreshQueue()
+    }
+
+    private val rates = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+    fun bytesPerSecond(id: Int): Long = rates[id] ?: 0L
+
+    fun maxConcurrentDownloads(context: Context): Int = if (visiblePlayers.get() > 0) 1 else
         PreferenceManager.getDefaultSharedPreferences(context)
-            ?.getInt(context.getString(R.string.download_parallel_key), 3)?.coerceIn(1, 10) ?: 3
+            ?.getInt(context.getString(R.string.download_parallel_key), 2)?.coerceIn(1, 3) ?: 2
 
     private fun maxConcurrentConnections(context: Context): Int =
         PreferenceManager.getDefaultSharedPreferences(context)
-            ?.getInt(context.getString(R.string.download_concurrent_key), 3)?.coerceIn(1, 10) ?: 3
+            ?.getInt(context.getString(R.string.download_concurrent_key), 3)?.coerceIn(1, 3) ?: 3
 
     private val _currentDownloads: MutableStateFlow<Set<Int>> = MutableStateFlow(emptySet())
     val currentDownloads: StateFlow<Set<Int>> = _currentDownloads
@@ -748,6 +758,8 @@ object VideoDownloadManager {
                 // push all events, this *should* not crash, TODO MUTEX?
                 if (id != null) {
                     downloadStatus[id] = type
+                    if (type == DownloadType.IsDownloading && bytesPerSecond > 0) rates[id] = bytesPerSecond
+                    else rates.remove(id)
                     downloadProgressEvent(Triple(id, bytesDownloaded, bytes))
                     downloadStatusEvent(id to type)
                 }
@@ -835,7 +847,8 @@ object VideoDownloadManager {
             val request = app.get(url, headers = requestHeaders, referer = referer, verify = false)
             val contentType = request.headers["Content-Type"]?.substringBefore(';')?.trim()
             if (request.code !in 200..299 ||
-                (startByte > 0 && request.code != 206) ||
+                ((startByte > 0 || endByte != null) && request.code != 206) ||
+                (request.code == 206 && !validRange(request.headers["Content-Range"], startByte, endByte, totalLength)) ||
                 contentType.equals("text/html", ignoreCase = true) ||
                 contentType.equals("application/json", ignoreCase = true)
             ) {
@@ -878,11 +891,11 @@ object VideoDownloadManager {
             callback: (suspend CoroutineScope.(LazyStreamDownloadResponse) -> Unit)
         ): Boolean {
             var start = chuckStartByte.getOrNull(index) ?: return false
-            val end = chuckStartByte.getOrNull(index + 1)
+            val end = chuckStartByte.getOrNull(index + 1) ?: totalLength?.takeIf { hasRangeSupport }
 
             for (i in 0 until retries) {
+                if (i > 0) delay(500L shl (i - 1).coerceAtMost(4))
                 try {
-                    // in case
                     start = resolve(start, end, buffer, callback)
                     // no end defined, so we don't care exactly where it ended
                     if (end == null) return true
@@ -951,7 +964,7 @@ object VideoDownloadManager {
 
         Log.d(
             TAG,
-            "Starting stream with url=$url, startByte=$startByte, contentLength=$contentLength, hasRangeSupport=$hasRangeSupport"
+            "Starting stream with startByte=$startByte, contentLength=$contentLength, hasRangeSupport=$hasRangeSupport"
         )
 
         var downloadLength: Long? = null
@@ -1099,7 +1112,7 @@ object VideoDownloadManager {
                 }
             }
 
-            val jobs = (0 until parallelConnections).map {
+            val jobs = (0 until parallelConnections).map { worker ->
                 launch(Dispatchers.IO) {
 
                     // @downloadexplanation
@@ -1142,7 +1155,7 @@ object VideoDownloadManager {
                                 } else {
                                     // otherwise append to queue, we need to clone the bytes as they will be overridden otherwise
                                     pendingData[response.startByte] =
-                                        response.copy(bytes = response.bytes.clone())
+                                        response.copy(bytes = response.bytes.copyOf(responseSize.toInt()))
                                 }
 
                                 while (true) {
@@ -1177,12 +1190,18 @@ object VideoDownloadManager {
                             ) return@launch
 
                             // Limit RAM usage by throttling if too much data is downloaded but not yet written to disk
-                            // 50MB limit
-                            if (metadata.bytesDownloaded - metadata.bytesWritten > 50_000_000) {
+                            // Bound outstanding data per transfer.
+                            if (metadata.bytesDownloaded - metadata.bytesWritten > 24_000_000) {
                                 isTooFarAhead = true
                             }
                         }
 
+                        if (worker > 0 && visiblePlayers.get() > 0) {
+                            // Finish already claimed chunks, then leave only worker zero active.
+                            if (!currentMutex.withLock { current.hasNext() }) return@launch
+                            delay(500)
+                            continue
+                        }
                         if (isTooFarAhead) {
                             delay(500)
                             continue
@@ -1355,7 +1374,7 @@ object VideoDownloadManager {
             // this keeps all jobs working at all times,
             // does several connections in parallel instead of a regular for loop to improve
             // download speed
-            val jobs = (0 until parallelConnections).map {
+            val jobs = (0 until parallelConnections).map { worker ->
                 launch(Dispatchers.IO) {
                     while (true) {
                         if (!isActive) return@launch
@@ -1367,12 +1386,18 @@ object VideoDownloadManager {
                             ) return@launch
 
                             // Limit RAM usage by throttling if too much data is downloaded but not yet written to disk
-                            // 50MB limit
-                            if (metadata.bytesDownloaded - metadata.bytesWritten > 50_000_000) {
+                            // Bound outstanding data per transfer.
+                            if (metadata.bytesDownloaded - metadata.bytesWritten > 24_000_000) {
                                 isTooFarAhead = true
                             }
                         }
 
+                        if (worker > 0 && visiblePlayers.get() > 0) {
+                            // Finish already claimed chunks, then leave only worker zero active.
+                            if (!currentMutex.withLock { current.hasNext() }) return@launch
+                            delay(500)
+                            continue
+                        }
                         if (isTooFarAhead) {
                             delay(500)
                             continue

@@ -631,7 +631,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                     R.id.navigation_test_providers
                 ) -> {
                     navRailView.menu.findItem(R.id.navigation_settings).isChecked = true
-                    navView.menu.findItem(R.id.navigation_settings).isChecked = true
+                    (navView.menu.findItem(R.id.navigation_settings) ?: navView.menu.findItem(R.id.navigation_home))?.isChecked = true
                 }
             }
         }

@@ -672,6 +672,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                                     com.lagradost.cloudstream3.ui.search.SearchFragment.newInstance(query),
                                 )
                             },
+                            settings = { findNavController().navigate(R.id.navigation_settings) },
                             extensions = { findNavController().navigate(R.id.action_navigation_global_to_navigation_settings_extensions) },
                             classic = { findNavController().navigate(R.id.navigation_classic_home) },
                             openPoster = ::openFeaturedPoster,

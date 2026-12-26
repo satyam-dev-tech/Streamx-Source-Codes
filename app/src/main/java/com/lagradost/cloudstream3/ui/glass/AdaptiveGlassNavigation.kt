@@ -58,7 +58,11 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
 ) : BottomNavigationView(context, attrs, defStyleAttr) {
     private val density = resources.displayMetrics.density
     private val capsule = RectF()
-    private val lastSlot get() = tabs.lastIndex
+    private val touchDragSupported = GraphicsQuality.tier(context) != GlassQuality.TV
+    private val accessibility = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+    private val searchBounds = RectF()
+    private val searchClip = Path()
+    private val lastSlot get() = tabs.lastIndex - 1
     private val clip = Path()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glassMatrix = Matrix()
@@ -200,7 +204,7 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
                                 rippleGradient.setLocalMatrix(rippleMatrix)
                             }
                         }
-                        for (index in 0..lastSlot) tabs[index].drawDockIcon(canvas, moving)
+                        for (index in tabs.indices) tabs[index].drawDockIcon(canvas, moving && showLens && index <= lastSlot)
                     }
                 }
             })
@@ -270,14 +274,23 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
         val inset = density
         val diameter = minOf(height - 2 * inset, 62 * density).coerceAtLeast(0f)
         val topEdge = (height - diameter) / 2f
-        capsule.set(inset, topEdge, width - inset, topEdge + diameter)
-        val stride = if (tabs.isEmpty()) 0f else capsule.width() / tabs.size
+        val rtl = layoutDirection == View.LAYOUT_DIRECTION_RTL
+        val gap = 8f * density
+        val searchLeft = if (rtl) inset else width - inset - diameter
+        searchBounds.set(searchLeft, topEdge, searchLeft + diameter, topEdge + diameter)
+        searchClip.rewind()
+        searchClip.addOval(searchBounds, Path.Direction.CW)
+        capsule.set(if (rtl) searchBounds.right + gap else inset, topEdge,
+            if (rtl) width - inset else searchBounds.left - gap, topEdge + diameter)
+        val stride = if (lastSlot < 0) 0f else capsule.width() / (lastSlot + 1)
         val lensHeight = minOf(stride * .84f, diameter - 10 * density).coerceAtLeast(0f)
         lensGeometry = LensGeometry(capsule.left, capsule.centerY() - lensHeight / 2,
             stride * .88f, lensHeight, stride)
         clip.rewind()
         clip.addRoundRect(capsule, diameter / 2f, diameter / 2f, Path.Direction.CW)
-        for (index in tabs.indices) {
+        tabs.lastOrNull()?.place(searchBounds.left.roundToInt(), searchBounds.top.roundToInt(),
+            searchBounds.right.roundToInt(), searchBounds.bottom.roundToInt())
+        for (index in 0..lastSlot) {
             val start = capsule.left + stride * index
             val end = start + stride
             visualTab(index).place(start.roundToInt(), capsule.top.roundToInt(),
@@ -304,9 +317,8 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
                 downX = event.x
                 downY = event.y
                 val geometry = lensGeometry
-                val accessible = (context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager)
-                    .isTouchExplorationEnabled
-                dragCandidate = !accessible && GraphicsQuality.tier(context) != GlassQuality.TV && selectedIndex in 0..lastSlot &&
+                val accessible = accessibility.isTouchExplorationEnabled
+                dragCandidate = !accessible && touchDragSupported && selectedIndex in 0..lastSlot &&
                     geometry.stride > 0f && event.y >= geometry.top && event.y <= geometry.top + geometry.height &&
                     kotlin.math.abs(logicalPosition(event.x) - renderedPosition()) * geometry.stride <= geometry.width / 2f
                 lensPressed = dragCandidate
@@ -387,8 +399,7 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
         val next = tabs.indexOfFirst { it.id == selectedItemId }
         if (next < 0 || next == selectedIndex) return
         selectedIndex = next
-        glassLayer.invalidate()
-        lensTarget = next
+        lensTarget = if (next <= lastSlot) next else -1
         for (index in tabs.indices) tabs[index].refreshStyle(menu.getItem(index))
     }
 
@@ -403,6 +414,7 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
 
     private fun drawGlass(canvas: Canvas) {
         drawGlassSurface(canvas, capsule, clip)
+        drawGlassSurface(canvas, searchBounds, searchClip)
     }
 
     private fun drawGlassSurface(canvas: Canvas, bounds: RectF, shape: Path) {
@@ -488,7 +500,6 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
             isFocusable = true
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
             setOnClickListener {
-                if (selectedItemId == id) return@setOnClickListener
                 selectedItemId = id
                 updateTarget()
             }

@@ -434,7 +434,7 @@ class DownloadViewModel : ViewModel() {
             val stat = StatFs(Environment.getExternalStorageDirectory().path)
             val localBytesAvailable = stat.availableBytes
             val localTotalBytes = stat.blockSizeLong * stat.blockCountLong
-            val localDownloadedBytes = visual.sumOf { it.totalBytes }
+            val localDownloadedBytes = visual.sumOf { it.currentBytes }
             val localUsedBytes = localTotalBytes - localBytesAvailable
             _usedBytes.postValue(localUsedBytes)
             _availableBytes.postValue(localBytesAvailable)
