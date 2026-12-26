@@ -49,47 +49,37 @@ jobs:
       - name: Build Debug APK
         run: |
           gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
-          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v4.0.0-Optimized.apk
-          ls -lh StreamX-v4.0.0-Optimized.apk
+          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v4.1.0-MinimalLogo-SeekFix.apk
+          ls -lh StreamX-v4.1.0-MinimalLogo-SeekFix.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v4.0.0-Optimized-apk
-          path: StreamX-v4.0.0-Optimized.apk
+          name: StreamX-v4.1.0-MinimalLogo-SeekFix-apk
+          path: StreamX-v4.1.0-MinimalLogo-SeekFix.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v4.0.0-network-seek-speed"
-          SIZE=$(du -h StreamX-v4.0.0-Optimized.apk | cut -f1)
+          TAG="v4.1.0-minimal-logo-seek-fix"
+          SIZE=$(du -h StreamX-v4.1.0-MinimalLogo-SeekFix.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v4.0.0-Optimized.apk --clobber
+            gh release upload "$TAG" StreamX-v4.1.0-MinimalLogo-SeekFix.apk --clobber
           else
-            gh release create "$TAG" StreamX-v4.0.0-Optimized.apk \
+            gh release create "$TAG" StreamX-v4.1.0-MinimalLogo-SeekFix.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v4.0.0 — Network Fix, Seek Fix & Instant Zero-Lag Player" \
-              --notes "### Fixed & Optimized
-          - **Fixed phantom network errors on fast internet:**
-            - Enabled \`android:usesCleartextTraffic=\"true\"\` in \`AndroidManifest.xml\` (unblocks all \`http://\` streams, redirects, and providers on Android 9–16)
-            - Enabled \`android:largeHeap=\"true\"\` for smoother 4K decoding and zero GC pauses
-            - Switched \`TtlDnsCache\` to **IPv4-first** sorting to prevent IPv6 blackhole hangs/timeouts on Jio/Airtel/dual-stack Wi-Fi networks
-            - Enabled HTTP/2 with automatic HTTP/1.1 fallback on \`streamClient\`, increased per-host stream concurrency to 24, and raised overly tight timeouts
-            - Preserved CloudStream \`ExtractorLink.allHeaders\`, \`Referer\`, and derived \`Origin\` + modernized Chrome User-Agent in \`ProviderHttp\`
-          - **Fixed seeking / skipping resetting back to 0:00:**
-            - Forced \`Accept-Encoding: identity\` and stripped stale \`Host\` / \`Range\` / \`Content-Length\` headers so CDNs serve exact HTTP \`206 Partial Content\` byte ranges
-            - Stopped forcing \`VIDEO_MP4\` MIME on extensionless proxy streams so Media3 sniffs MKV/MP4/TS/HLS accurately
-            - Removed forced \`setConstantBitrateSeekingAlwaysEnabled(true)\` over VBR cues (keeps CBR fallback + \`FLAG_ALLOW_NON_IDR_KEYFRAMES\`)
-            - Added seek-locked position tracking (\`commitSeek\` + \`pendingSeekTargetMs\`) so the UI ticker never overwrites an in-flight seek back to 0:00
-            - Added non-seekable server detection with clear toast notice
-            - Added 1-time automatic retry for transient network resets & automatic stale signed-URL refresh when cached links expire
-          - **Removed laggy \"Skip Loading\" section — instant 0 ms playback:**
-            - Removed the \"Skip Loading\" overlay, quality badge chips, and artificial 1.1–2.0s delay
-            - Player now starts playing the **very first valid link immediately** while additional/4K links load silently in the background
-            - Tuned \`DefaultLoadControl\` for ultra-fast start (**1s initial / 2.5s rebuffer / 15s min / 50s max / 64 MB budget / 15s back-buffer**)
-          - Includes all previous fixes (\`DataStore\` plugin crash fix, ultra-smooth 120/240 Hz nav bars, clean shadow-free bars, warm tab switching, FFmpeg audio-first + stereo downmix, minimal zero-shiver seekbar, dynamic ambient lighting)
+              --title "StreamX v4.1.0 — Minimal Logo, 120 FPS Splash & Universal Seek Fix" \
+              --notes "### New & Fixed
+          - **Fixed \"Server blocks skipping · switch source\" across 4K, 1080p, 720p & 480p streams:**
+            - Added \`ProgressiveRangeInterceptor\` to \`StreamXNetwork.streamClient\` (HTTP/1.1 keep-alive) sending open-ended \`Range: bytes=0-\` + \`Accept-Encoding: identity\` on progressive MKV/MP4/TS streams so servers return exact \`Content-Range\` byte totals instead of \`Transfer-Encoding: chunked\` (\`LENGTH_UNSET\`)
+            - Safely retries without \`Range\` on \`400/416/501\` or capped partial-chunk responses so playback is never truncated
+            - If a host genuinely disables skipping, \`commitSeek\` now **automatically switches to a seekable mirror** (preferring HLS/DASH and matching quality) at the requested timestamp instead of blocking playback
+          - **Minimal Professional Logo & 120 FPS Starting Animation:**
+            - Replaced neon logo with a clean Apple TV+-style monochrome platinum \`S\`-play vector mark across the launcher icon (including Android 13+ monochrome themed icon), \`streamx_logo.jpg\`, Home header, and splash screen
+            - Added \`StreamXSplashOverlay\` — a pure OLED black 120 FPS stroke draw-in + soft bloom + wordmark reveal that plays smoothly while Home loads underneath (tap anywhere to skip)
+          - Includes all v4.0.0 fixes (cleartext HTTP, IPv4-first DNS, \`Referer\`/\`Origin\` preservation, instant 0 ms start without Skip Loading, \`DataStore\` crash fix, zero-lag 120/240 Hz nav bars, FFmpeg audio-first + stereo downmix, minimal seekbar, dynamic ambient lighting)
           - APK Size: \`$SIZE\`"
           fi

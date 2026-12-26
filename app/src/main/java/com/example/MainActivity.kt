@@ -65,6 +65,7 @@ import com.example.model.StreamSource
 import com.example.player.StreamXPlayerScreen
 import com.example.ui.components.StreamXNavTab
 import com.example.ui.components.StreamXPillNavigationBar
+import com.example.ui.components.StreamXSplashOverlay
 import com.example.ui.motion.DisplayRefreshRate
 import com.example.ui.motion.IosMotion
 import com.example.ui.screens.BookmarksScreen
@@ -135,12 +136,21 @@ class MainActivity : ComponentActivity() {
             setContent {
                 val highRefresh by StreamXApp.instance.preferences.highRefreshRate
                     .collectAsState(initial = true)
+                var showSplash by remember { mutableStateOf(true) }
                 LaunchedEffect(highRefresh) {
                     highRefreshEnabled = highRefresh
                     DisplayRefreshRate.applyPreferredRefreshRate(this@MainActivity, highRefresh)
                 }
                 StreamXTheme {
-                    StreamXMainApp()
+                    Box(modifier = Modifier.fillMaxSize().background(StreamXDarkBg)) {
+                        StreamXMainApp()
+                        if (showSplash) {
+                            StreamXSplashOverlay(
+                                onFinished = { showSplash = false },
+                                modifier = Modifier.zIndex(10f)
+                            )
+                        }
+                    }
                 }
             }
         } catch (t: Throwable) {

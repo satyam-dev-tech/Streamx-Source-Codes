@@ -148,15 +148,20 @@ object StreamXNetwork {
     /**
      * Dedicated live video streaming client:
      * - Isolated pool & dispatcher so background downloads never starve playback or Range seeks.
-     * - Negotiates HTTP/2 with automatic HTTP/1.1 fallback for maximum CDN compatibility.
+     * - HTTP/1.1 keep-alive avoids HTTP/2 RST_STREAM & omitted Content-Length bugs on video proxies.
+     * - [ProgressiveRangeInterceptor] adds `Range: bytes=0-` on progressive video requests so servers
+     *   return `206 Partial Content` with exact `Content-Range` totals (fixes "Server blocks skipping"
+     *   across 4K/1080p/720p/480p MKV/MP4 streams). Automatically falls back without `Range` on
+     *   capped partial chunks or `400/416/501` responses so playback is never truncated.
      */
     val streamClient: OkHttpClient
         get() = _streamClient ?: synchronized(this) {
             _streamClient ?: baseBuilder(
                 dispatcher = streamDispatcher,
                 pool = streamPool,
-                protocols = listOf(Protocol.HTTP_2, Protocol.HTTP_1_1)
+                protocols = listOf(Protocol.HTTP_1_1)
             )
+                .addNetworkInterceptor(ProgressiveRangeInterceptor)
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(35, TimeUnit.SECONDS)
                 .writeTimeout(20, TimeUnit.SECONDS)
@@ -183,6 +188,55 @@ object StreamXNetwork {
             apiCache?.evictAll()
             providerCache?.evictAll()
         } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Forces open-ended `Range: bytes=0-` on progressive video GET requests that omit `Range`,
+     * ensuring CDNs/proxies that otherwise use `Transfer-Encoding: chunked` expose their real
+     * byte length for ExoPlayer MKV/MP4 seeking. Retries cleanly without `Range` if rejected
+     * or if the server caps the chunk below the full file size.
+     */
+    private object ProgressiveRangeInterceptor : okhttp3.Interceptor {
+        private val SKIP_EXTENSIONS = listOf(".m3u8", ".mpd", ".vtt", ".srt", ".ass", ".ssa", ".ttml", ".json")
+        private val CONTENT_RANGE_REGEX = Regex("""bytes\s+(\d+)-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)
+
+        override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
+            val original = chain.request()
+            if (original.method != "GET" || original.header("Range") != null) {
+                return chain.proceed(original)
+            }
+            val lowerPath = original.url.encodedPath.lowercase()
+            if (SKIP_EXTENSIONS.any { lowerPath.endsWith(it) }) {
+                return chain.proceed(original)
+            }
+
+            val rangedReq = original.newBuilder()
+                .header("Range", "bytes=0-")
+                .header("Accept-Encoding", "identity")
+                .build()
+
+            val resp = chain.proceed(rangedReq)
+            val code = resp.code
+            if (code == 416 || code == 400 || code == 501) {
+                resp.close()
+                return chain.proceed(original)
+            }
+            if (code == 206) {
+                val cr = resp.header("Content-Range")
+                val match = cr?.let { CONTENT_RANGE_REGEX.find(it) }
+                if (match != null) {
+                    val end = match.groupValues[2].toLongOrNull()
+                    val total = match.groupValues[3].toLongOrNull()
+                    if (end != null && total != null && total > 0L && end + 1L < total) {
+                        // Server capped an open-ended range to a partial chunk; retry without Range
+                        // so ExoPlayer doesn't prematurely hit EOF after the first chunk.
+                        resp.close()
+                        return chain.proceed(original)
+                    }
+                }
+            }
+            return resp
         }
     }
 

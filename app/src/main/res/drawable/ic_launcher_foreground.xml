@@ -1,8 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/streamx_logo"
-        android:gravity="center" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="100"
+    android:viewportHeight="100">
+    <!-- Adaptive icon safe zone: centered minimal StreamX S-play vector mark -->
+    <group
+        android:pivotX="50"
+        android:pivotY="50"
+        android:scaleX="0.54"
+        android:scaleY="0.54">
+        <path
+            android:pathData="M54,27 C54,15 16,15 16,33 C16,48 56,52 56,67 C56,85 18,85 18,73"
+            android:strokeWidth="9.2"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:fillColor="#FFE8ECF4"
+            android:pathData="M69,36.5 L69,63.5 L91,50 Z"
+            android:strokeWidth="5.4"
+            android:strokeColor="#FFE8ECF4"
+            android:strokeLineJoin="round" />
+    </group>
+</vector>

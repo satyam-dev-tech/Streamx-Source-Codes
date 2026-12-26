@@ -318,6 +318,7 @@ fun StreamXPlayerScreen(
     }
     val attemptedIds = remember(episode.id) { mutableSetOf<String>() }
     val retriedUrls = remember(episode.id) { mutableSetOf<String>() }
+    val nonSeekableUrls = remember(episode.id) { mutableSetOf<String>() }
 
     var selectedSource by remember(episode.id) { mutableStateOf<StreamSource?>(null) }
     var isResolving by remember(episode.id) { mutableStateOf(sources.isEmpty()) }
@@ -416,11 +417,43 @@ fun StreamXPlayerScreen(
         return exoPlayer.currentPosition.coerceAtLeast(0L)
     }
 
+    lateinit var loadSourceRef: (StreamSource, Long) -> Unit
+
+    fun findSeekableMirror(current: StreamSource?): StreamSource? {
+        val curUrl = current?.url
+        val curRank = qualityRank(current?.quality.orEmpty())
+        val candidates = liveSources.filter {
+            it.url != curUrl && !nonSeekableUrls.contains(it.url) && !attemptedIds.contains(it.url)
+        }
+        if (candidates.isEmpty()) return null
+        // Prefer HLS/DASH (reliably seekable) and closest quality match first
+        return candidates.sortedWith(
+            compareByDescending<StreamSource> {
+                val f = it.format.uppercase()
+                val l = it.url.lowercase()
+                f == "HLS" || f == "DASH" || l.contains(".m3u8") || l.contains(".mpd")
+            }.thenBy { kotlin.math.abs(qualityRank(it.quality) - curRank) }
+                .thenByDescending { qualityRank(it.quality) }
+        ).firstOrNull()
+    }
+
     fun commitSeek(targetMs: Long, feedback: Pair<String, ImageVector>? = null) {
         val dur = exoPlayer.duration.coerceAtLeast(totalDurationMs)
         val clamped = if (dur > 0L) targetMs.coerceIn(0L, dur) else targetMs.coerceAtLeast(0L)
         if (exoPlayer.playbackState == Player.STATE_READY && !exoPlayer.isCurrentMediaItemSeekable) {
-            showGesture("Server blocks skipping · switch source", Icons.Default.Refresh)
+            val cur = selectedSource
+            if (cur != null) nonSeekableUrls.add(cur.url)
+            val mirror = findSeekableMirror(cur)
+            if (mirror != null) {
+                showGesture("Switching to seekable ${mirror.quality}…", Icons.Default.Refresh)
+                loadSourceRef(mirror, clamped)
+                controlsHideKey = System.currentTimeMillis()
+                return
+            }
+            // No seekable mirror left: still attempt native seek rather than hard-blocking
+            exoPlayer.seekTo(clamped)
+            showGesture("Skipping unsupported by host", Icons.Default.Refresh)
+            controlsHideKey = System.currentTimeMillis()
             return
         }
         pendingSeekTargetMs = clamped
@@ -488,6 +521,7 @@ fun StreamXPlayerScreen(
             isBuffering = false
         }
     }
+    loadSourceRef = ::loadSource
 
     fun pickBestSource(candidates: List<StreamSource>): StreamSource? {
         return candidates

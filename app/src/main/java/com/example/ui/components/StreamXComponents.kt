@@ -99,21 +99,11 @@ fun StreamXHeader(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(CircleShape)
-                    .background(
-                        Brush.linearGradient(
-                            listOf(Color(0xFF0A84FF), Color(0xFF5E5CE6))
-                        )
-                    )
+                    .background(Color(0xFF141416))
                     .border(0.75.dp, IosGlassBorderBrush, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = "S",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp,
-                    letterSpacing = (-0.5).sp
-                )
+                StreamXMinimalLogoMark(size = 22.dp)
             }
 
             Spacer(modifier = Modifier.width(12.dp))
