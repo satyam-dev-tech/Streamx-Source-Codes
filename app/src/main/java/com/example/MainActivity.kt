@@ -1,7 +1,12 @@
 package com.example
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Color
 import android.os.Bundle
+import android.widget.ScrollView
+import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -17,14 +22,21 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -39,7 +51,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.data.local.WatchHistoryEntity
 import com.example.model.Episode
 import com.example.model.MediaItem
@@ -57,7 +75,10 @@ import com.example.ui.screens.ExtensionsScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.theme.IosBlue
 import com.example.ui.theme.StreamXDarkBg
+import com.example.ui.theme.StreamXSurface
+import com.example.ui.theme.StreamXTextSecondary
 import com.example.ui.theme.StreamXTheme
 import kotlinx.coroutines.launch
 
@@ -96,25 +117,51 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        com.lagradost.cloudstream3.CloudStreamApp.context = applicationContext
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
-        )
-        // Unlock ProMotion-style 120 Hz immediately on first frame.
+        try {
+            com.lagradost.cloudstream3.CloudStreamApp.context = applicationContext
+        } catch (_: Throwable) {
+        }
+        try {
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+                navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+            )
+        } catch (_: Throwable) {
+        }
+        // Unlock ProMotion-style 120 Hz safely after window decor is ready.
         DisplayRefreshRate.applyPreferredRefreshRate(this, enableHighRefresh = true)
 
-        setContent {
-            val highRefresh by StreamXApp.instance.preferences.highRefreshRate
-                .collectAsState(initial = true)
-            LaunchedEffect(highRefresh) {
-                highRefreshEnabled = highRefresh
-                DisplayRefreshRate.applyPreferredRefreshRate(this@MainActivity, highRefresh)
+        try {
+            setContent {
+                val highRefresh by StreamXApp.instance.preferences.highRefreshRate
+                    .collectAsState(initial = true)
+                LaunchedEffect(highRefresh) {
+                    highRefreshEnabled = highRefresh
+                    DisplayRefreshRate.applyPreferredRefreshRate(this@MainActivity, highRefresh)
+                }
+                StreamXTheme {
+                    StreamXMainApp()
+                }
             }
-            StreamXTheme {
-                StreamXMainApp()
-            }
+        } catch (t: Throwable) {
+            showFallbackCrashView(t)
         }
+    }
+
+    private fun showFallbackCrashView(throwable: Throwable) {
+        val text = "StreamX failed to start:\n\n" + android.util.Log.getStackTraceString(throwable)
+        val tv = TextView(this).apply {
+            this.text = text
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.BLACK)
+            setPadding(40, 80, 40, 80)
+            textSize = 12f
+            setTextIsSelectable(true)
+        }
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(Color.BLACK)
+            addView(tv)
+        })
     }
 
     override fun onResume() {
@@ -124,16 +171,64 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * Root composable with authentic iOS push/pop/modal navigation transitions,
- * floating Liquid Glass tab bar, and interactive left-edge swipe-back gesture.
+ * Root composable with kept-alive root tabs (instant 0 ms switches, preserved scroll positions,
+ * locked 120 FPS nav bar), authentic iOS push/pop/modal transitions, and left-edge swipe-back.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StreamXMainApp() {
     val app = StreamXApp.instance
+    val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
+    var crashLogToShow by remember { mutableStateOf(app.consumeLastCrashLog()) }
+
+    if (crashLogToShow != null) {
+        val logText = crashLogToShow.orEmpty()
+        AlertDialog(
+            onDismissRequest = { crashLogToShow = null },
+            shape = RoundedCornerShape(20.dp),
+            containerColor = StreamXSurface,
+            title = {
+                Text("Previous Crash Log", color = androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    text = logText.take(2000),
+                    color = StreamXTextSecondary,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier
+                        .heightIn(max = 280.dp)
+                        .verticalScroll(rememberScrollState())
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("StreamX Crash Log", logText))
+                        crashLogToShow = null
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = IosBlue)
+                ) {
+                    Text("Copy & Close")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { crashLogToShow = null },
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Text("Dismiss", color = androidx.compose.ui.graphics.Color.White)
+                }
+            }
+        )
+    }
+
     var currentNavTab by remember { mutableStateOf(StreamXNavTab.HOME) }
+    var visitedTabs by remember { mutableStateOf(setOf(StreamXNavTab.HOME)) }
     var screenStack by remember { mutableStateOf<List<StreamXScreen>>(listOf(StreamXScreen.Home)) }
     var transitionType by remember { mutableStateOf(NavTransitionType.TAB) }
 
@@ -174,6 +269,7 @@ fun StreamXMainApp() {
     fun switchTab(tab: StreamXNavTab) {
         transitionType = NavTransitionType.TAB
         currentNavTab = tab
+        visitedTabs = visitedTabs + tab
         val rootScreen = when (tab) {
             StreamXNavTab.HOME -> StreamXScreen.Home
             StreamXNavTab.SEARCH -> StreamXScreen.Search
@@ -187,6 +283,7 @@ fun StreamXMainApp() {
     val isPlayerActive = currentScreen is StreamXScreen.Player
     val showBottomBar = !isPlayerActive && currentScreen.isRootTab()
     val canSwipeBack = !isPlayerActive && screenStack.size > 1
+    val overlayScreen: StreamXScreen? = if (currentScreen.isRootTab()) null else currentScreen
 
     Scaffold(
         modifier = Modifier
@@ -197,10 +294,10 @@ fun StreamXMainApp() {
         bottomBar = {
             AnimatedVisibility(
                 visible = showBottomBar,
-                enter = slideInVertically(tween(280, easing = IosMotion.EaseOutIos)) { it } +
-                    fadeIn(tween(200)),
-                exit = slideOutVertically(tween(220, easing = IosMotion.EaseInOutIos)) { it } +
-                    fadeOut(tween(150))
+                enter = slideInVertically(tween(240, easing = IosMotion.EaseOutIos)) { it } +
+                    fadeIn(tween(180)),
+                exit = slideOutVertically(tween(180, easing = IosMotion.EaseInOutIos)) { it } +
+                    fadeOut(tween(130))
             ) {
                 StreamXPillNavigationBar(
                     currentTab = currentNavTab,
@@ -214,19 +311,81 @@ fun StreamXMainApp() {
                 .fillMaxSize()
                 .background(StreamXDarkBg)
         ) {
+            // Kept-alive root tabs: inactive tabs skip placement, draw & hit-testing (0 GPU waste, 0 reload lag!)
+            visitedTabs.forEach { tab ->
+                val isSelected = (currentNavTab == tab) && overlayScreen == null
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(if (isSelected) 1f else 0f)
+                        .layout { measurable, constraints ->
+                            if (!isSelected) {
+                                layout(0, 0) {}
+                            } else {
+                                val placeable = measurable.measure(constraints)
+                                layout(placeable.width, placeable.height) {
+                                    placeable.place(0, 0)
+                                }
+                            }
+                        }
+                        .background(StreamXDarkBg)
+                ) {
+                    when (tab) {
+                        StreamXNavTab.HOME -> HomeScreen(
+                            onNavigateToDetails = { mediaId -> navigateTo(StreamXScreen.Details(mediaId)) },
+                            onPlayMedia = { media, episode, sources, initialPos ->
+                                navigateTo(StreamXScreen.Player(media, episode, sources, initialPos))
+                            },
+                            onNavigateToSearch = { switchTab(StreamXNavTab.SEARCH) },
+                            onNavigateToExtensions = { navigateTo(StreamXScreen.Extensions) },
+                            onNavigateToDiscover = { switchTab(StreamXNavTab.DISCOVER) },
+                            isActive = isSelected
+                        )
+                        StreamXNavTab.DISCOVER -> DiscoverScreen(
+                            onNavigateToDetails = { mediaId -> navigateTo(StreamXScreen.Details(mediaId)) }
+                        )
+                        StreamXNavTab.SEARCH -> SearchScreen(
+                            onNavigateToDetails = { mediaId -> navigateTo(StreamXScreen.Details(mediaId)) }
+                        )
+                        StreamXNavTab.BOOKMARKS -> BookmarksScreen(
+                            onNavigateToDetails = { mediaId -> navigateTo(StreamXScreen.Details(mediaId)) },
+                            onNavigateToDiscover = { switchTab(StreamXNavTab.DISCOVER) }
+                        )
+                        StreamXNavTab.SETTINGS -> SettingsScreen(
+                            onNavigateToExtensions = { navigateTo(StreamXScreen.Extensions) },
+                            onNavigateToDownloads = { navigateTo(StreamXScreen.Downloads) }
+                        )
+                    }
+                }
+            }
+
+            // Pushed / modal screens (Details, Extensions, Downloads, Player) with iOS push/pop/modal transitions
             AnimatedContent(
-                targetState = currentScreen,
+                targetState = overlayScreen,
+                modifier = Modifier.zIndex(2f),
                 transitionSpec = {
-                    when (transitionType) {
-                        NavTransitionType.PUSH -> IosMotion.iosPushTransform()
-                        NavTransitionType.POP -> IosMotion.iosPopTransform()
-                        NavTransitionType.MODAL_OPEN -> IosMotion.iosModalPresentTransform()
-                        NavTransitionType.MODAL_CLOSE -> IosMotion.iosModalDismissTransform()
-                        NavTransitionType.TAB -> IosMotion.iosTabTransform()
+                    when {
+                        targetState == null && initialState != null -> when (transitionType) {
+                            NavTransitionType.MODAL_CLOSE -> IosMotion.iosModalDismissTransform()
+                            else -> IosMotion.iosPopTransform()
+                        }
+                        targetState != null && initialState == null -> when (transitionType) {
+                            NavTransitionType.MODAL_OPEN -> IosMotion.iosModalPresentTransform()
+                            else -> IosMotion.iosPushTransform()
+                        }
+                        else -> when (transitionType) {
+                            NavTransitionType.PUSH -> IosMotion.iosPushTransform()
+                            NavTransitionType.POP -> IosMotion.iosPopTransform()
+                            NavTransitionType.MODAL_OPEN -> IosMotion.iosModalPresentTransform()
+                            NavTransitionType.MODAL_CLOSE -> IosMotion.iosModalDismissTransform()
+                            NavTransitionType.TAB -> IosMotion.iosTabTransform()
+                        }
                     }
                 },
-                label = "ios_screen_transition"
+                label = "ios_overlay_transition"
             ) { screen ->
+                if (screen == null) return@AnimatedContent
+
                 var rawEdgeDrag by remember(screen) { mutableFloatStateOf(0f) }
                 var isEdgeDragging by remember(screen) { mutableStateOf(false) }
                 val edgeDragOffset by androidx.compose.animation.core.animateFloatAsState(
@@ -248,34 +407,6 @@ fun StreamXMainApp() {
                         }
                 ) {
                     when (screen) {
-                        is StreamXScreen.Home -> HomeScreen(
-                            onNavigateToDetails = { mediaId -> navigateTo(StreamXScreen.Details(mediaId)) },
-                            onPlayMedia = { media, episode, sources, initialPos ->
-                                navigateTo(StreamXScreen.Player(media, episode, sources, initialPos))
-                            },
-                            onNavigateToSearch = { switchTab(StreamXNavTab.SEARCH) },
-                            onNavigateToExtensions = { navigateTo(StreamXScreen.Extensions) },
-                            onNavigateToDiscover = { switchTab(StreamXNavTab.DISCOVER) }
-                        )
-
-                        is StreamXScreen.Discover -> DiscoverScreen(
-                            onNavigateToDetails = { mediaId -> navigateTo(StreamXScreen.Details(mediaId)) }
-                        )
-
-                        is StreamXScreen.Search -> SearchScreen(
-                            onNavigateToDetails = { mediaId -> navigateTo(StreamXScreen.Details(mediaId)) }
-                        )
-
-                        is StreamXScreen.Bookmarks -> BookmarksScreen(
-                            onNavigateToDetails = { mediaId -> navigateTo(StreamXScreen.Details(mediaId)) },
-                            onNavigateToDiscover = { switchTab(StreamXNavTab.DISCOVER) }
-                        )
-
-                        is StreamXScreen.Settings -> SettingsScreen(
-                            onNavigateToExtensions = { navigateTo(StreamXScreen.Extensions) },
-                            onNavigateToDownloads = { navigateTo(StreamXScreen.Downloads) }
-                        )
-
                         is StreamXScreen.Details -> {
                             BackHandler { popBack() }
                             DetailsScreen(
@@ -362,6 +493,8 @@ fun StreamXMainApp() {
                                 onClosePlayer = { popBack() }
                             )
                         }
+
+                        else -> {}
                     }
 
                     // Interactive iOS left-edge swipe-back gesture strip on pushed pages

@@ -49,39 +49,41 @@ jobs:
       - name: Build Debug APK
         run: |
           gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
-          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v3.9.0-SeekFix-CleanNav.apk
-          ls -lh StreamX-v3.9.0-SeekFix-CleanNav.apk
+          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v3.10.0-CrashFix-ButterNav.apk
+          ls -lh StreamX-v3.10.0-CrashFix-ButterNav.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v3.9.0-SeekFix-CleanNav-apk
-          path: StreamX-v3.9.0-SeekFix-CleanNav.apk
+          name: StreamX-v3.10.0-CrashFix-ButterNav-apk
+          path: StreamX-v3.10.0-CrashFix-ButterNav.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v3.9.0-seek-and-clean-nav"
-          SIZE=$(du -h StreamX-v3.9.0-SeekFix-CleanNav.apk | cut -f1)
+          TAG="v3.10.0-crash-fix-butter-nav"
+          SIZE=$(du -h StreamX-v3.10.0-CrashFix-ButterNav.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v3.9.0-SeekFix-CleanNav.apk --clobber
+            gh release upload "$TAG" StreamX-v3.10.0-CrashFix-ButterNav.apk --clobber
           else
-            gh release create "$TAG" StreamX-v3.9.0-SeekFix-CleanNav.apk \
+            gh release create "$TAG" StreamX-v3.10.0-CrashFix-ButterNav.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v3.9.0 — Seek Fix & Clean Shadow-Free Nav Bars" \
-              --notes "### Fixed
-          - **Fixed 4K / 1080p seek jumping back to 0:00:**
-            - Removed \`CacheDataSource\` (\`SimpleCache\`) wrapper around remote URLs so HTTP \`Range\` seeks hit the CDN cleanly without cache-key/length mismatches resetting playback to start
-            - Enabled \`DefaultExtractorsFactory\` constant-bitrate seeking + \`FLAG_ALLOW_NON_IDR_KEYFRAMES\` for MKV/MP4/TS streams
-            - Set \`SeekParameters.CLOSEST_SYNC\` for fast, reliable 4K HEVC/H.264 scrubbing
-            - Synced seek target timestamps properly so fallback/retries never jump to 0:00 or stale future times
-          - **Fixed bottom & upper navigation bar extra shadows and layout:**
-            - Removed empty-box \`.shadow()\` artifact & harsh \`drawCircle()\` blobs on both bars
-            - Solid dark frosted glass capsule with crisp single specular rim, zero clipping on outer edges
-            - Smooth tap + hold-to-drag at 120 FPS with 0 Compose recompositions per frame
-          - Includes all previous upgrades (FFmpeg audio-first + 5.1/7.1 downmix, HTTP/1.1 isolated \`streamClient\`, 150 MB 4K buffer, minimal zero-shiver seekbar, Skip Loading, dynamic homepage ambient lighting)
+              --title "StreamX v3.10.0 — Crash Fix & Ultra-Smooth 120/240 Hz Nav Bars" \
+              --notes "### Fixed & Upgraded
+          - **Startup crash hardening & diagnostics:**
+            - Added \`CoroutineExceptionHandler\` and \`catch (t: Throwable)\` around background plugin restoration in \`ExtensionRepositoryManager\` and \`DexClassLoader\` in \`Cs3PluginManager\` so a broken plugin or manifest can never crash the app on launch
+            - Deferred \`DisplayRefreshRate\` display-mode changes until after \`decorView\` attach and guarded \`StreamXNetwork.init\` & \`enableEdgeToEdge\`
+            - Added safe crash log capture + Copy/Dismiss dialog on next launch if an OEM-specific crash ever happens
+          - **Ultra-smooth zero-lag bottom & upper Liquid Glass nav bars:**
+            - Replaced per-touch \`scope.launch { snapTo(...) }\` coroutines with synchronous \`mutableFloatStateOf\` GPU-only tracking (**0 coroutine launches, 0 recompositions, 0 layout passes per drag frame**)
+            - Added density-aware \`touchSlop\` so taps are instant and hold-to-drag tracks 1:1 with the finger at 120/240 Hz
+            - Single cancellable spring settle job on release (no fighting springs)
+          - **Zero-lag tab switching & Home performance:**
+            - Root tabs stay warm in memory (inactive tabs skip layout, draw, and hit-testing) so switching tabs is instant with scroll positions preserved
+            - \`HomeScreen\` initializes synchronously from cached catalog (no spinner flash when switching back) and scopes ambient glow with \`drawWithCache\`
+          - Includes all v3.9.0 / v3.8.0 / v3.7.0 fixes (4K/1080p seek fix, clean shadow-free nav bars, FFmpeg audio-first + 5.1/7.1 downmix, HTTP/1.1 \`streamClient\`, minimal seekbar, Skip Loading, dynamic ambient lighting)
           - APK Size: \`$SIZE\`"
           fi

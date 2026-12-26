@@ -21,45 +21,70 @@ object DisplayRefreshRate {
 
     @Suppress("DEPRECATION")
     fun applyPreferredRefreshRate(activity: Activity, enableHighRefresh: Boolean = true) {
+        val window = try {
+            activity.window
+        } catch (_: Throwable) {
+            null
+        } ?: return
+
+        val applyNow = {
+            try {
+                if (activity.isFinishing || activity.isDestroyed) {
+                    // Skip stale activity callbacks.
+                } else {
+                    val display: Display? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        activity.display
+                    } else {
+                        val wm = activity.getSystemService(Activity.WINDOW_SERVICE) as? WindowManager
+                        wm?.defaultDisplay
+                    }
+                    if (display != null) {
+                        val currentMode = display.mode
+                        val supportedModes = display.supportedModes
+
+                        // Match native resolution so we never downgrade sharpness to gain Hz.
+                        val sameResModes = supportedModes.filter {
+                            it.physicalWidth == currentMode.physicalWidth &&
+                                it.physicalHeight == currentMode.physicalHeight
+                        }.ifEmpty { supportedModes.toList() }
+
+                        val highestMode = sameResModes.maxByOrNull { it.refreshRate } ?: currentMode
+                        detectedMaxHz = highestMode.refreshRate.toInt().coerceAtLeast(60)
+
+                        val params = window.attributes
+                        if (enableHighRefresh) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                params.preferredDisplayModeId = highestMode.modeId
+                            }
+                            params.preferredRefreshRate = highestMode.refreshRate
+                            activeTargetHz = detectedMaxHz
+                        } else {
+                            val standardMode = sameResModes.minByOrNull {
+                                kotlin.math.abs(it.refreshRate - 60f)
+                            } ?: currentMode
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                params.preferredDisplayModeId = standardMode.modeId
+                            }
+                            params.preferredRefreshRate = standardMode.refreshRate
+                            activeTargetHz = standardMode.refreshRate.toInt().coerceAtLeast(60)
+                        }
+                        window.attributes = params
+                    }
+                }
+            } catch (_: Throwable) {
+                // Gracefully ignore OEM display-mode restrictions.
+            }
+        }
+
         try {
-            val window = activity.window ?: return
-            val display: Display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                activity.display ?: return
+            val decor = window.decorView
+            if (decor.isAttachedToWindow) {
+                applyNow()
             } else {
-                val wm = activity.getSystemService(Activity.WINDOW_SERVICE) as? WindowManager ?: return
-                wm.defaultDisplay ?: return
+                decor.post { applyNow() }
             }
-
-            val currentMode = display.mode
-            val supportedModes = display.supportedModes
-
-            // Match native resolution so we never downgrade sharpness to gain Hz.
-            val sameResModes = supportedModes.filter {
-                it.physicalWidth == currentMode.physicalWidth &&
-                    it.physicalHeight == currentMode.physicalHeight
-            }.ifEmpty { supportedModes.toList() }
-
-            val highestMode = sameResModes.maxByOrNull { it.refreshRate } ?: currentMode
-            detectedMaxHz = highestMode.refreshRate.toInt().coerceAtLeast(60)
-
-            val params = window.attributes
-            if (enableHighRefresh) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    params.preferredDisplayModeId = highestMode.modeId
-                }
-                params.preferredRefreshRate = highestMode.refreshRate
-                activeTargetHz = detectedMaxHz
-            } else {
-                val standardMode = sameResModes.minByOrNull { kotlin.math.abs(it.refreshRate - 60f) } ?: currentMode
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    params.preferredDisplayModeId = standardMode.modeId
-                }
-                params.preferredRefreshRate = standardMode.refreshRate
-                activeTargetHz = standardMode.refreshRate.toInt().coerceAtLeast(60)
-            }
-            window.attributes = params
-        } catch (_: Exception) {
-            // Gracefully ignore OEM restrictions.
+        } catch (_: Throwable) {
+            applyNow()
         }
     }
 }

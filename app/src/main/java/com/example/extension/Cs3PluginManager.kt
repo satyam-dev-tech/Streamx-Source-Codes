@@ -73,7 +73,7 @@ class Cs3PluginManager(private val httpClient: OkHttpClient = ProviderHttp.clien
                 null,
                 parentClassLoader
             )
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             val err = "Failed to construct DexClassLoader: ${e.message}"
             Log.e(TAG, "[Stage 3/6 ERROR] $err", e)
             return@withContext PluginLoadResult.Failure(err)

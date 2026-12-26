@@ -30,7 +30,13 @@ class StreamXApp : Application(), ImageLoaderFactory {
         super.onCreate()
         instance = this
 
-        StreamXNetwork.init(this)
+        installCrashLogger()
+
+        try {
+            StreamXNetwork.init(this)
+        } catch (t: Throwable) {
+            android.util.Log.e("StreamXApp", "Network cache init failed; falling back to uncached clients", t)
+        }
 
         database = StreamXDatabase.getInstance(this)
         preferences = StreamXPreferences(this)
@@ -39,6 +45,37 @@ class StreamXApp : Application(), ImageLoaderFactory {
             preferences = preferences
         )
         downloadManager = DownloadManager(this, database.downloadDao(), preferences = preferences)
+    }
+
+    private fun installCrashLogger() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val report = buildString {
+                    appendLine("Thread: ${thread.name}")
+                    appendLine("Time: ${System.currentTimeMillis()}")
+                    appendLine(android.util.Log.getStackTraceString(throwable))
+                }
+                File(filesDir, CRASH_LOG_FILE).writeText(report.take(12_000))
+            } catch (_: Throwable) {
+            }
+            previous?.uncaughtException(thread, throwable)
+        }
+    }
+
+    fun consumeLastCrashLog(): String? {
+        return try {
+            val file = File(filesDir, CRASH_LOG_FILE)
+            if (file.exists() && file.length() > 0L) {
+                val text = file.readText()
+                file.delete()
+                text
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     override fun newImageLoader(): ImageLoader {
@@ -63,6 +100,7 @@ class StreamXApp : Application(), ImageLoaderFactory {
     }
 
     companion object {
+        private const val CRASH_LOG_FILE = "last_crash.txt"
         lateinit var instance: StreamXApp
             private set
     }

@@ -59,7 +59,11 @@ class ExtensionRepositoryManager(
     private val preferences: StreamXPreferences? = null,
     private val parser: CloudStreamRepoParser = CloudStreamRepoParser(),
     private val cs3Manager: Cs3PluginManager = Cs3PluginManager(),
-    private val coroutineScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val coroutineScope: CoroutineScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+            Log.e("ExtensionRepositoryManager", "Uncaught coroutine error", throwable)
+        }
+    )
 ) {
 
     private val registry = ConcurrentHashMap<String, ContentProviderPlugin>()
@@ -87,6 +91,8 @@ class ExtensionRepositoryManager(
             try {
                 restoreInstalledProviders()
                 loadPluginsAndRepos()
+            } catch (t: Throwable) {
+                Log.e("ExtensionRepositoryManager", "Failed during startup provider restoration", t)
             } finally {
                 _initialized.value = true
             }
@@ -145,12 +151,17 @@ class ExtensionRepositoryManager(
     suspend fun restoreInstalledProviders() = withContext(Dispatchers.IO) {
         val entities = extensionDao.getAllPlugins().first()
         for (entity in entities) {
-            if (!entity.isEnabled) {
-                unregisterProvider(entity.id, ProviderState.DISABLED, "Disabled by user.")
-                continue
+            try {
+                if (!entity.isEnabled) {
+                    unregisterProvider(entity.id, ProviderState.DISABLED, "Disabled by user.")
+                    continue
+                }
+                if (registry.containsKey(entity.id)) continue
+                initializeFromEntity(entity)
+            } catch (t: Throwable) {
+                Log.e("ExtensionRepositoryManager", "Failed to restore plugin '${entity.name}'", t)
+                failProvider(entity, t.message ?: "Failed to restore plugin.")
             }
-            if (registry.containsKey(entity.id)) continue
-            initializeFromEntity(entity)
         }
     }
 
@@ -158,7 +169,7 @@ class ExtensionRepositoryManager(
         val manifest = entity.rawManifest?.let { raw ->
             try {
                 parser.parsePluginObject(JSONObject(raw), entity.repoId)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 null
             }
         }
@@ -177,16 +188,22 @@ class ExtensionRepositoryManager(
             return
         }
 
-        val spec = ProviderSpecParser.parseSpec(JSONObject(entity.rawManifest))
+        val rawJson = try {
+            JSONObject(entity.rawManifest)
+        } catch (t: Throwable) {
+            failProvider(entity, "Stored manifest JSON for '${entity.name}' is invalid.")
+            return
+        }
+        val spec = ProviderSpecParser.parseSpec(rawJson)
         if (spec == null) {
             failProvider(entity, "Manifest declares a StreamX block that cannot be parsed.")
             return
         }
-        val staticItems = ProviderSpecParser.parseStaticItems(manifest.internalName, manifest.name, JSONObject(entity.rawManifest))
+        val staticItems = ProviderSpecParser.parseStaticItems(manifest.internalName, manifest.name, rawJson)
         val provider = DeclarativeProvider(manifest, spec.copy(items = staticItems))
         val init = try {
             provider.initialize()
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             ProviderInitResult(false, e.message ?: "Initialization failed")
         }
         if (init.success) {
@@ -636,6 +653,11 @@ class ExtensionRepositoryManager(
             return@withContext enriched
         }
         item
+    }
+
+    fun getCachedHomeCatalogOrNull(): HomeCatalog? {
+        val cached = cachedHomeCatalog
+        return if (cached != null && System.currentTimeMillis() - lastCatalogTime < 300_000L) cached else null
     }
 
     suspend fun getAggregatedHomeCatalog(forceRefresh: Boolean = false): HomeCatalog = withContext(Dispatchers.IO) {

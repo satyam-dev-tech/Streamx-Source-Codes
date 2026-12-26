@@ -1,7 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -38,15 +38,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -56,11 +55,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -135,10 +137,10 @@ fun IosBackButton(
 }
 
 /**
- * Zero-recomposition 120 FPS iOS 26 Liquid Glass Segmented Control (upper nav bar):
- * - Tap ANY tab OR **press, hold & drag** the glass pill seamlessly across segments
- * - All motion runs strictly on GPU [graphicsLayer] (0 layout passes, 0 recompositions per frame!)
- * - Velocity-driven watery stretch & lift with crisp haptic ticks across every boundary
+ * Zero-lag, zero-recomposition 120/240 Hz iOS Liquid Glass Segmented Control (upper nav bar):
+ * - Synchronous [mutableFloatStateOf] updated directly on pointer events -> 0 coroutine launches during drag!
+ * - Values read ONLY inside GPU [graphicsLayer] -> 0 layout passes and 0 recompositions per frame!
+ * - Tap ANY tab OR hold & drag smoothly with a crisp single-job spring settle on release.
  */
 @Composable
 fun IosSegmentedControl(
@@ -152,24 +154,53 @@ fun IosSegmentedControl(
     if (items.isEmpty()) return
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val viewConfig = LocalViewConfiguration.current
     val scope = rememberCoroutineScope()
     val safeIndex = selectedIndex.coerceIn(0, items.lastIndex)
     val currentOnSelected by rememberUpdatedState(onItemSelected)
     val currentSafeIndex by rememberUpdatedState(safeIndex)
     val lastIndexF = (items.size - 1).toFloat()
 
-    // Pure animation-clock Animatables: read ONLY inside graphicsLayer/drawBehind -> 0 recompositions!
-    val lensAnim = remember { Animatable(safeIndex.toFloat()) }
-    val swellAnim = remember { Animatable(0f) }
-    val stretchAnim = remember { Animatable(0f) }
+    val lensPos = remember { mutableFloatStateOf(safeIndex.toFloat()) }
+    val swell = remember { mutableFloatStateOf(0f) }
+    val stretch = remember { mutableFloatStateOf(0f) }
     val isDraggingRef = remember { booleanArrayOf(false) }
+    val settleJobRef = remember { arrayOfNulls<Job>(1) }
+    val touchSlopPx = viewConfig.touchSlop.coerceAtLeast(with(density) { 6.dp.toPx() })
+
+    fun settleTo(targetSlot: Int) {
+        settleJobRef[0]?.cancel()
+        val targetF = targetSlot.toFloat()
+        settleJobRef[0] = scope.launch {
+            coroutineScope {
+                launch {
+                    animate(
+                        initialValue = lensPos.floatValue,
+                        targetValue = targetF,
+                        animationSpec = spring(dampingRatio = 0.80f, stiffness = 520f)
+                    ) { value, _ -> lensPos.floatValue = value }
+                }
+                launch {
+                    animate(
+                        initialValue = swell.floatValue,
+                        targetValue = 0f,
+                        animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f)
+                    ) { value, _ -> swell.floatValue = value }
+                }
+                launch {
+                    animate(
+                        initialValue = stretch.floatValue,
+                        targetValue = 0f,
+                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 520f)
+                    ) { value, _ -> stretch.floatValue = value }
+                }
+            }
+        }
+    }
 
     LaunchedEffect(safeIndex) {
-        if (!isDraggingRef[0]) {
-            lensAnim.animateTo(
-                targetValue = safeIndex.toFloat(),
-                animationSpec = spring(dampingRatio = 0.68f, stiffness = 420f)
-            )
+        if (!isDraggingRef[0] && abs(lensPos.floatValue - safeIndex.toFloat()) > 0.002f) {
+            settleTo(safeIndex)
         }
     }
 
@@ -203,6 +234,7 @@ fun IosSegmentedControl(
                     fun xToFraction(x: Float): Float =
                         (((x - padPx) / slotW) - 0.5f).coerceIn(0f, lastIndexF)
 
+                    settleJobRef[0]?.cancel()
                     isDraggingRef[0] = true
                     var hasDragged = false
                     val startX = down.position.x
@@ -213,37 +245,30 @@ fun IosSegmentedControl(
                         val change = event.changes.firstOrNull { it.id == down.id }
                         if (change == null || !change.pressed) {
                             val targetSlot = if (hasDragged) {
-                                lensAnim.value.roundToInt().coerceIn(0, items.lastIndex)
+                                lensPos.floatValue.roundToInt().coerceIn(0, items.lastIndex)
                             } else {
                                 xToFraction(startX).roundToInt().coerceIn(0, items.lastIndex)
                             }
                             isDraggingRef[0] = false
+                            settleTo(targetSlot)
                             if (targetSlot != currentSafeIndex) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 currentOnSelected(targetSlot)
                             }
-                            scope.launch {
-                                lensAnim.animateTo(
-                                    targetSlot.toFloat(),
-                                    spring(dampingRatio = 0.78f, stiffness = 460f)
-                                )
-                            }
-                            scope.launch { swellAnim.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 440f)) }
-                            scope.launch { stretchAnim.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 440f)) }
                             break
                         }
 
                         val totalMove = abs(change.position.x - startX)
-                        if (!hasDragged && totalMove > 8f) {
+                        if (!hasDragged && totalMove > touchSlopPx) {
                             hasDragged = true
-                            scope.launch { swellAnim.animateTo(1f, spring(dampingRatio = 0.75f, stiffness = 500f)) }
+                            swell.floatValue = 1f
                         }
                         if (hasDragged) {
                             val dx = change.positionChange().x
                             val nextFrac = xToFraction(change.position.x)
-                            val stretch = (abs(dx) / 75f).coerceIn(0f, 0.06f)
-                            scope.launch { lensAnim.snapTo(nextFrac) }
-                            scope.launch { stretchAnim.snapTo(stretch) }
+                            lensPos.floatValue = nextFrac
+                            val targetStretch = (abs(dx) / 85f).coerceIn(0f, 0.05f)
+                            stretch.floatValue = stretch.floatValue * 0.45f + targetStretch * 0.55f
 
                             val hovered = nextFrac.roundToInt().coerceIn(0, items.lastIndex)
                             if (hovered != lastSlot) {
@@ -260,15 +285,14 @@ fun IosSegmentedControl(
         val segmentWidth = maxWidth / items.size
         val segmentWidthPx = with(density) { segmentWidth.toPx() }
 
-        // Clean inner glass pill slider — zero extra shadow, zero clipped edges!
         Box(
             modifier = Modifier
                 .width(segmentWidth)
                 .fillMaxHeight()
                 .graphicsLayer {
-                    translationX = lensAnim.value * segmentWidthPx
-                    scaleX = 1f + swellAnim.value * 0.02f + stretchAnim.value
-                    scaleY = 1f + swellAnim.value * 0.02f
+                    translationX = lensPos.floatValue * segmentWidthPx
+                    scaleX = 1f + swell.floatValue * 0.02f + stretch.floatValue
+                    scaleY = 1f + swell.floatValue * 0.02f
                 }
                 .clip(thumbShape)
                 .background(pillGradient)
@@ -282,8 +306,8 @@ fun IosSegmentedControl(
                         .weight(1f)
                         .fillMaxHeight()
                         .graphicsLayer {
-                            val proximity = (1f - abs(lensAnim.value - index)).coerceIn(0f, 1f)
-                            val s = 0.96f + proximity * (0.06f + swellAnim.value * 0.06f)
+                            val proximity = (1f - abs(lensPos.floatValue - index)).coerceIn(0f, 1f)
+                            val s = 0.96f + proximity * (0.06f + swell.floatValue * 0.04f)
                             scaleX = s
                             scaleY = s
                             alpha = 0.62f + proximity * 0.38f

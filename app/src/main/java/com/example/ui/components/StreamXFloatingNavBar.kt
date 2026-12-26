@@ -1,6 +1,6 @@
 package com.example.ui.components
 
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -46,10 +47,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -70,10 +74,10 @@ private data class TabItemSpec(
 )
 
 /**
- * Clean, zero-shadow-artifact, zero-recomposition 120 FPS iOS floating Liquid Glass tab bar:
- * - Solid dark frosted capsule (`#F018181A`) with a single crisp specular rim — NO muddy box shadows
- * - Tap ANY tab OR hold & drag smoothly across the bar with zero clipping or harsh halo blobs
- * - All motion runs strictly on GPU [graphicsLayer] (0 recompositions per frame!)
+ * Zero-lag, zero-shadow-artifact 120/240 Hz iOS floating Liquid Glass tab bar:
+ * - Synchronous [mutableFloatStateOf] updated directly on pointer events -> 0 coroutine launches during drag!
+ * - Values read ONLY inside GPU [graphicsLayer] -> 0 Compose recompositions and 0 layout passes per frame!
+ * - Single cancellable settle coroutine on release with crisp spring snap and zero competing animations.
  */
 @Composable
 fun StreamXPillNavigationBar(
@@ -83,6 +87,7 @@ fun StreamXPillNavigationBar(
 ) {
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val viewConfig = LocalViewConfiguration.current
     val scope = rememberCoroutineScope()
 
     val items = remember {
@@ -101,18 +106,47 @@ fun StreamXPillNavigationBar(
     val currentOnTabSelected by rememberUpdatedState(onTabSelected)
     val lastIndexF = (items.size - 1).toFloat()
 
-    // Pure GPU-read Animatables (0 Compose recompositions during drag or spring settle)
-    val lensAnim = remember { Animatable(activeIndex.toFloat()) }
-    val swellAnim = remember { Animatable(0f) }
-    val stretchAnim = remember { Animatable(0f) }
+    // Pure GPU-read float states: synchronous 1:1 tracking on touch thread, 0 recompositions!
+    val lensPos = remember { mutableFloatStateOf(activeIndex.toFloat()) }
+    val swell = remember { mutableFloatStateOf(0f) }
+    val stretch = remember { mutableFloatStateOf(0f) }
     val isDraggingRef = remember { booleanArrayOf(false) }
+    val settleJobRef = remember { arrayOfNulls<Job>(1) }
+    val touchSlopPx = viewConfig.touchSlop.coerceAtLeast(with(density) { 6.dp.toPx() })
+
+    fun settleTo(targetSlot: Int) {
+        settleJobRef[0]?.cancel()
+        val targetF = targetSlot.toFloat()
+        settleJobRef[0] = scope.launch {
+            coroutineScope {
+                launch {
+                    animate(
+                        initialValue = lensPos.floatValue,
+                        targetValue = targetF,
+                        animationSpec = spring(dampingRatio = 0.80f, stiffness = 520f)
+                    ) { value, _ -> lensPos.floatValue = value }
+                }
+                launch {
+                    animate(
+                        initialValue = swell.floatValue,
+                        targetValue = 0f,
+                        animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f)
+                    ) { value, _ -> swell.floatValue = value }
+                }
+                launch {
+                    animate(
+                        initialValue = stretch.floatValue,
+                        targetValue = 0f,
+                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 520f)
+                    ) { value, _ -> stretch.floatValue = value }
+                }
+            }
+        }
+    }
 
     LaunchedEffect(activeIndex) {
-        if (!isDraggingRef[0]) {
-            lensAnim.animateTo(
-                targetValue = activeIndex.toFloat(),
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f)
-            )
+        if (!isDraggingRef[0] && abs(lensPos.floatValue - activeIndex.toFloat()) > 0.002f) {
+            settleTo(activeIndex)
         }
     }
 
@@ -158,6 +192,7 @@ fun StreamXPillNavigationBar(
                         fun xToFraction(x: Float): Float =
                             (((x - padPx) / slotW) - 0.5f).coerceIn(0f, lastIndexF)
 
+                        settleJobRef[0]?.cancel()
                         isDraggingRef[0] = true
                         var hasDragged = false
                         val startX = down.position.x
@@ -168,37 +203,31 @@ fun StreamXPillNavigationBar(
                             val change = event.changes.firstOrNull { it.id == down.id }
                             if (change == null || !change.pressed) {
                                 val targetSlot = if (hasDragged) {
-                                    lensAnim.value.roundToInt().coerceIn(0, items.lastIndex)
+                                    lensPos.floatValue.roundToInt().coerceIn(0, items.lastIndex)
                                 } else {
                                     xToFraction(startX).roundToInt().coerceIn(0, items.lastIndex)
                                 }
                                 isDraggingRef[0] = false
+                                settleTo(targetSlot)
                                 if (targetSlot != currentActiveIndex) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     currentOnTabSelected(items[targetSlot].tab)
                                 }
-                                scope.launch {
-                                    lensAnim.animateTo(
-                                        targetSlot.toFloat(),
-                                        spring(dampingRatio = 0.76f, stiffness = 460f)
-                                    )
-                                }
-                                scope.launch { swellAnim.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 440f)) }
-                                scope.launch { stretchAnim.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 440f)) }
                                 break
                             }
 
                             val totalMove = abs(change.position.x - startX)
-                            if (!hasDragged && totalMove > 8f) {
+                            if (!hasDragged && totalMove > touchSlopPx) {
                                 hasDragged = true
-                                scope.launch { swellAnim.animateTo(1f, spring(dampingRatio = 0.75f, stiffness = 500f)) }
+                                swell.floatValue = 1f
                             }
                             if (hasDragged) {
                                 val dx = change.positionChange().x
                                 val nextFrac = xToFraction(change.position.x)
-                                val stretch = (abs(dx) / 70f).coerceIn(0f, 0.08f)
-                                scope.launch { lensAnim.snapTo(nextFrac) }
-                                scope.launch { stretchAnim.snapTo(stretch) }
+                                // Instant synchronous GPU-only update (0 coroutine launches, 0 lag!)
+                                lensPos.floatValue = nextFrac
+                                val targetStretch = (abs(dx) / 85f).coerceIn(0f, 0.06f)
+                                stretch.floatValue = stretch.floatValue * 0.45f + targetStretch * 0.55f
 
                                 val hovered = nextFrac.roundToInt().coerceIn(0, items.lastIndex)
                                 if (hovered != lastSlot) {
@@ -215,15 +244,14 @@ fun StreamXPillNavigationBar(
             val slotWidth = maxWidth / items.size
             val slotWidthPx = with(density) { slotWidth.toPx() }
 
-            // Clean inner glass pill indicator — scaled conservatively so edges NEVER clip!
             Box(
                 modifier = Modifier
                     .width(slotWidth)
                     .fillMaxHeight()
                     .graphicsLayer {
-                        val sw = swellAnim.value
-                        translationX = lensAnim.value * slotWidthPx
-                        scaleX = 1f + sw * 0.02f + stretchAnim.value
+                        val sw = swell.floatValue
+                        translationX = lensPos.floatValue * slotWidthPx
+                        scaleX = 1f + sw * 0.02f + stretch.floatValue
                         scaleY = 1f + sw * 0.03f
                     }
                     .clip(lensShape)
@@ -242,8 +270,8 @@ fun StreamXPillNavigationBar(
                             .weight(1f)
                             .fillMaxHeight()
                             .graphicsLayer {
-                                val proximity = (1f - abs(lensAnim.value - index)).coerceIn(0f, 1f)
-                                val s = 0.96f + proximity * (0.06f + swellAnim.value * 0.04f)
+                                val proximity = (1f - abs(lensPos.floatValue - index)).coerceIn(0f, 1f)
+                                val s = 0.96f + proximity * (0.06f + swell.floatValue * 0.03f)
                                 scaleX = s
                                 scaleY = s
                                 alpha = 0.56f + proximity * 0.44f
