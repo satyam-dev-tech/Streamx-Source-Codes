@@ -1,0 +1,78 @@
+name: Build & Publish StreamX APK
+
+on:
+  push:
+    branches:
+      - ios-120hz-upgrade
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-debug-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Accept Android SDK licenses and ensure SDK 36.1
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36.1" "build-tools;36.0.0"
+
+      - name: Generate debug keystore if missing
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build Debug APK
+        run: |
+          gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
+          cp app/build/outputs/apk/debug/app-debug.apk StreamX-iOS-120Hz-v3.5.0-debug.apk
+          ls -lh StreamX-iOS-120Hz-v3.5.0-debug.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StreamX-iOS-120Hz-debug-apk
+          path: StreamX-iOS-120Hz-v3.5.0-debug.apk
+          if-no-files-found: error
+
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v3.5.0-ios-120hz"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" StreamX-iOS-120Hz-v3.5.0-debug.apk --clobber
+          else
+            gh release create "$TAG" StreamX-iOS-120Hz-v3.5.0-debug.apk \
+              --target "${{ github.sha }}" \
+              --prerelease \
+              --title "StreamX v3.5.0 — iOS Liquid Glass & 120Hz" \
+              --notes "### Highlights
+          - **iOS 26 / Apple TV+ Dark Liquid Glass UI** across Home, Search, Discover, Library, Details, Downloads, Extensions, and Settings
+          - **Floating Liquid Glass capsule tab bar** with 120 Hz spring-sliding active pill and haptic feedback
+          - **ProMotion 120 Hz display lock** + smooth iOS push/pop/modal transitions & left-edge swipe-back gesture
+          - **Unified HTTP/2 + TTL DNS-cached network layer** with disk caching & parallel home catalog fetching
+          - **Multi-connection parallel downloader** (1–8 threads, default 4x, 256 KB buffers, pause/resume, live MB/s speed & ETA)
+          - **Tuned LibVLC caching** for faster playback startup and seeking"
+          fi
