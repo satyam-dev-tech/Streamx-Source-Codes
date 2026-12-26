@@ -49,34 +49,47 @@ jobs:
       - name: Build Debug APK
         run: |
           gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
-          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v3.10.1-DataStore-Fix.apk
-          ls -lh StreamX-v3.10.1-DataStore-Fix.apk
+          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v4.0.0-Optimized.apk
+          ls -lh StreamX-v4.0.0-Optimized.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v3.10.1-DataStore-Fix-apk
-          path: StreamX-v3.10.1-DataStore-Fix.apk
+          name: StreamX-v4.0.0-Optimized-apk
+          path: StreamX-v4.0.0-Optimized.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v3.10.1-datastore-fix"
-          SIZE=$(du -h StreamX-v3.10.1-DataStore-Fix.apk | cut -f1)
+          TAG="v4.0.0-network-seek-speed"
+          SIZE=$(du -h StreamX-v4.0.0-Optimized.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v3.10.1-DataStore-Fix.apk --clobber
+            gh release upload "$TAG" StreamX-v4.0.0-Optimized.apk --clobber
           else
-            gh release create "$TAG" StreamX-v3.10.1-DataStore-Fix.apk \
+            gh release create "$TAG" StreamX-v4.0.0-Optimized.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v3.10.1 — Fixed Plugin Crash (CloudStream DataStore)" \
-              --notes "### Fixed
-          - **Fixed crash on open caused by \`NoClassDefFoundError: com.lagradost.cloudstream3.utils.DataStore\`** (triggered by \`Animekhor_v18.cs3\` / \`CfHostSession.cookiesFor\` on the OkHttp Dispatcher thread):
-            - Added full compatibility implementation of \`com.lagradost.cloudstream3.utils.DataStore\` (plus \`PreferenceDelegate\` and \`Editor\`) backed by \`SharedPreferences\` and CloudStream's \`mapper\` / \`AppUtils\`
-            - Added matching \`CloudStreamApp\` companion helpers (\`getKey\`, \`setKey\`, \`getKeyClass\`, \`setKeyClass\`, \`getKeys\`, \`removeKey\`, \`removeKeys\`, \`openBrowser\`)
-            - Initialized \`CloudStreamApp.context\` inside \`StreamXApp.onCreate()\` before background plugin restoration starts
-          - Includes all v3.10.0 improvements (ultra-smooth 120/240 Hz nav bars, warm tab switching, crash-log dialog, 4K/1080p seek fix, clean shadow-free nav bars, FFmpeg audio-first + stereo downmix, HTTP/1.1 \`streamClient\`, minimal seekbar, Skip Loading, dynamic ambient lighting)
+              --title "StreamX v4.0.0 — Network Fix, Seek Fix & Instant Zero-Lag Player" \
+              --notes "### Fixed & Optimized
+          - **Fixed phantom network errors on fast internet:**
+            - Enabled \`android:usesCleartextTraffic=\"true\"\` in \`AndroidManifest.xml\` (unblocks all \`http://\` streams, redirects, and providers on Android 9–16)
+            - Enabled \`android:largeHeap=\"true\"\` for smoother 4K decoding and zero GC pauses
+            - Switched \`TtlDnsCache\` to **IPv4-first** sorting to prevent IPv6 blackhole hangs/timeouts on Jio/Airtel/dual-stack Wi-Fi networks
+            - Enabled HTTP/2 with automatic HTTP/1.1 fallback on \`streamClient\`, increased per-host stream concurrency to 24, and raised overly tight timeouts
+            - Preserved CloudStream \`ExtractorLink.allHeaders\`, \`Referer\`, and derived \`Origin\` + modernized Chrome User-Agent in \`ProviderHttp\`
+          - **Fixed seeking / skipping resetting back to 0:00:**
+            - Forced \`Accept-Encoding: identity\` and stripped stale \`Host\` / \`Range\` / \`Content-Length\` headers so CDNs serve exact HTTP \`206 Partial Content\` byte ranges
+            - Stopped forcing \`VIDEO_MP4\` MIME on extensionless proxy streams so Media3 sniffs MKV/MP4/TS/HLS accurately
+            - Removed forced \`setConstantBitrateSeekingAlwaysEnabled(true)\` over VBR cues (keeps CBR fallback + \`FLAG_ALLOW_NON_IDR_KEYFRAMES\`)
+            - Added seek-locked position tracking (\`commitSeek\` + \`pendingSeekTargetMs\`) so the UI ticker never overwrites an in-flight seek back to 0:00
+            - Added non-seekable server detection with clear toast notice
+            - Added 1-time automatic retry for transient network resets & automatic stale signed-URL refresh when cached links expire
+          - **Removed laggy \"Skip Loading\" section — instant 0 ms playback:**
+            - Removed the \"Skip Loading\" overlay, quality badge chips, and artificial 1.1–2.0s delay
+            - Player now starts playing the **very first valid link immediately** while additional/4K links load silently in the background
+            - Tuned \`DefaultLoadControl\` for ultra-fast start (**1s initial / 2.5s rebuffer / 15s min / 50s max / 64 MB budget / 15s back-buffer**)
+          - Includes all previous fixes (\`DataStore\` plugin crash fix, ultra-smooth 120/240 Hz nav bars, clean shadow-free bars, warm tab switching, FFmpeg audio-first + stereo downmix, minimal zero-shiver seekbar, dynamic ambient lighting)
           - APK Size: \`$SIZE\`"
           fi

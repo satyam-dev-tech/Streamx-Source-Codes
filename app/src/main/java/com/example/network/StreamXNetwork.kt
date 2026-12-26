@@ -1,11 +1,6 @@
 package com.example.network
 
 import android.content.Context
-import androidx.annotation.OptIn
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.database.StandaloneDatabaseProvider
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
-import androidx.media3.datasource.cache.SimpleCache
 import okhttp3.Cache
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
@@ -13,39 +8,40 @@ import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import java.io.File
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * Unified, high-throughput HTTP networking stack for StreamX.
+ * Unified, high-throughput, resilient HTTP networking stack for StreamX.
  *
- * Isolates live video streaming ([streamClient]) from background downloads ([downloadClient])
- * and uses HTTP/1.1 keep-alive for video streams to avoid HTTP/2 multiplexing stalls on video CDNs.
+ * - IPv4-first TTL DNS cache prevents dual-stack IPv6 blackhole timeouts on mobile/Wi-Fi networks.
+ * - Isolated connection pools & dispatchers prevent background downloads from starving live playback.
+ * - Supports HTTP/2 with automatic HTTP/1.1 fallback across all CDNs.
  */
 object StreamXNetwork {
 
     private const val API_CACHE_BYTES = 30L * 1024L * 1024L       // 30 MB
     private const val PROVIDER_CACHE_BYTES = 16L * 1024L * 1024L  // 16 MB
-    private const val VIDEO_CACHE_BYTES = 250L * 1024L * 1024L    // 250 MB LRU stream cache
-    private const val DNS_TTL_MS = 5L * 60L * 1000L               // 5 minutes
+    private const val DNS_TTL_MS = 10L * 60L * 1000L              // 10 minutes
 
     private val sharedPool = ConnectionPool(
-        maxIdleConnections = 16,
+        maxIdleConnections = 20,
         keepAliveDuration = 5,
         timeUnit = TimeUnit.MINUTES
     )
 
     private val streamPool = ConnectionPool(
-        maxIdleConnections = 12,
-        keepAliveDuration = 3,
+        maxIdleConnections = 16,
+        keepAliveDuration = 5,
         timeUnit = TimeUnit.MINUTES
     )
 
     private val sharedDispatcher = Dispatcher().apply {
         maxRequests = 64
-        maxRequestsPerHost = 12
+        maxRequestsPerHost = 16
     }
 
     private val downloadDispatcher = Dispatcher().apply {
@@ -54,8 +50,8 @@ object StreamXNetwork {
     }
 
     private val streamDispatcher = Dispatcher().apply {
-        maxRequests = 32
-        maxRequestsPerHost = 12
+        maxRequests = 64
+        maxRequestsPerHost = 24
     }
 
     private val cachedDns = TtlDnsCache(DNS_TTL_MS)
@@ -83,9 +79,6 @@ object StreamXNetwork {
 
     @Volatile
     private var _imageClient: OkHttpClient? = null
-
-    @Volatile
-    private var _videoCache: SimpleCache? = null
 
     /**
      * Initializes disk caches once on app startup. Safe to call multiple times.
@@ -117,33 +110,31 @@ object StreamXNetwork {
             .followSslRedirects(true)
     }
 
-    /** Fast-fail client with HTTP disk cache for metadata APIs (OMDb, MDBList). */
+    /** Metadata APIs (OMDb, MDBList) with disk cache and resilient timeouts. */
     val apiClient: OkHttpClient
         get() = _apiClient ?: synchronized(this) {
             _apiClient ?: baseBuilder()
-                .connectTimeout(6, TimeUnit.SECONDS)
-                .readTimeout(8, TimeUnit.SECONDS)
-                .writeTimeout(8, TimeUnit.SECONDS)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .writeTimeout(12, TimeUnit.SECONDS)
                 .apply { apiCache?.let { cache(it) } }
                 .build()
                 .also { _apiClient = it }
         }
 
-    /** Resilient client with HTTP disk cache for repository manifests and provider endpoints. */
+    /** Repository manifests and provider endpoints with HTTP disk cache. */
     val providerClient: OkHttpClient
         get() = _providerClient ?: synchronized(this) {
             _providerClient ?: baseBuilder()
-                .connectTimeout(12, TimeUnit.SECONDS)
-                .readTimeout(18, TimeUnit.SECONDS)
-                .writeTimeout(15, TimeUnit.SECONDS)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .writeTimeout(20, TimeUnit.SECONDS)
                 .apply { providerCache?.let { cache(it) } }
                 .build()
                 .also { _providerClient = it }
         }
 
-    /**
-     * High-throughput client tuned for multi-segment parallel media downloads.
-     */
+    /** High-throughput client tuned for multi-segment parallel media downloads. */
     val downloadClient: OkHttpClient
         get() = _downloadClient ?: synchronized(this) {
             _downloadClient ?: baseBuilder(downloadDispatcher)
@@ -156,19 +147,19 @@ object StreamXNetwork {
 
     /**
      * Dedicated live video streaming client:
-     * - Completely isolated pool & dispatcher so background downloads never starve playback.
-     * - Uses HTTP/1.1 keep-alive to avoid HTTP/2 head-of-line stalling/throttling on video CDNs.
+     * - Isolated pool & dispatcher so background downloads never starve playback or Range seeks.
+     * - Negotiates HTTP/2 with automatic HTTP/1.1 fallback for maximum CDN compatibility.
      */
     val streamClient: OkHttpClient
         get() = _streamClient ?: synchronized(this) {
             _streamClient ?: baseBuilder(
                 dispatcher = streamDispatcher,
                 pool = streamPool,
-                protocols = listOf(Protocol.HTTP_1_1)
+                protocols = listOf(Protocol.HTTP_2, Protocol.HTTP_1_1)
             )
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
-                .writeTimeout(15, TimeUnit.SECONDS)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(35, TimeUnit.SECONDS)
+                .writeTimeout(20, TimeUnit.SECONDS)
                 .build()
                 .also { _streamClient = it }
         }
@@ -177,26 +168,11 @@ object StreamXNetwork {
     val imageClient: OkHttpClient
         get() = _imageClient ?: synchronized(this) {
             _imageClient ?: baseBuilder()
-                .connectTimeout(8, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
                 .build()
                 .also { _imageClient = it }
         }
-
-    /**
-     * Shared 250 MB LRU Media3 streaming cache for smooth playback and instant seeking.
-     */
-    @OptIn(UnstableApi::class)
-    fun getVideoCache(context: Context): SimpleCache {
-        return _videoCache ?: synchronized(this) {
-            _videoCache ?: run {
-                val dir = File(context.applicationContext.cacheDir, "streamx_video_cache")
-                val evictor = LeastRecentlyUsedCacheEvictor(VIDEO_CACHE_BYTES)
-                val dbProvider = StandaloneDatabaseProvider(context.applicationContext)
-                SimpleCache(dir, evictor, dbProvider).also { _videoCache = it }
-            }
-        }
-    }
 
     /** Evicts cached DNS entries and idle connections. */
     fun resetNetworkCache() {
@@ -211,7 +187,9 @@ object StreamXNetwork {
     }
 
     /**
-     * Lightweight thread-safe DNS cache with TTL and stale-entry fallback on transient failures.
+     * IPv4-first thread-safe DNS cache with TTL and stale-entry fallback.
+     * Sorting IPv4 ahead of IPv6 prevents blackholed/slow IPv6 routes on mobile & Wi-Fi networks
+     * from causing phantom connection timeouts when internet connectivity is actually fast.
      */
     private class TtlDnsCache(private val ttlMs: Long) : Dns {
         private data class Entry(val addresses: List<InetAddress>, val expiresAt: Long)
@@ -227,6 +205,7 @@ object StreamXNetwork {
             }
             return try {
                 val resolved = Dns.SYSTEM.lookup(hostname)
+                    .sortedBy { addr -> if (addr is Inet4Address) 0 else 1 }
                 if (resolved.isNotEmpty()) {
                     cache[key] = Entry(resolved, now + ttlMs)
                 }

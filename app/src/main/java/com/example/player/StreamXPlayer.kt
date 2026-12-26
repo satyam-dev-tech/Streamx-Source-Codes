@@ -56,7 +56,6 @@ import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ClosedCaption
-import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HighQuality
@@ -208,7 +207,8 @@ private fun qualityRank(quality: String): Int {
 }
 
 private fun buildMedia3Item(source: StreamSource): Media3Item {
-    val rawUrl = source.url.trim()
+    var rawUrl = source.url.trim()
+    if (rawUrl.startsWith("//")) rawUrl = "https:$rawUrl"
     val uri = if (rawUrl.startsWith("/")) {
         Uri.fromFile(File(rawUrl))
     } else {
@@ -217,12 +217,11 @@ private fun buildMedia3Item(source: StreamSource): Media3Item {
 
     val lower = rawUrl.lowercase()
     val fmt = source.format.lowercase()
+    // Only force container MIME when explicitly HLS/DASH; let Media3 sniff progressive streams
+    // (many extensionless proxy URLs are MKV/TS/HLS even when labeled "MP4").
     val mimeType = when {
         fmt.contains("hls") || lower.contains(".m3u8") -> MimeTypes.APPLICATION_M3U8
         fmt.contains("dash") || lower.contains(".mpd") -> MimeTypes.APPLICATION_MPD
-        lower.contains(".mkv") -> MimeTypes.VIDEO_MATROSKA
-        lower.contains(".webm") -> MimeTypes.VIDEO_WEBM
-        lower.contains(".mp4") -> MimeTypes.VIDEO_MP4
         else -> null
     }
 
@@ -243,31 +242,36 @@ private fun buildDataSourceFactory(context: Context, source: StreamSource): Data
 
     val userAgent = source.headers.entries
         .firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
-        ?: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36"
+        ?: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     val defaultHeaders = HashMap<String, String>()
     source.headers.forEach { (k, v) ->
-        if (!k.equals("user-agent", ignoreCase = true)) {
+        val lower = k.lowercase()
+        // Never forward stale hop-by-hop / range / length headers that break redirects or seeking.
+        if (lower != "user-agent" && lower != "host" && lower != "range" &&
+            lower != "content-length" && lower != "accept-encoding"
+        ) {
             defaultHeaders[k] = v
         }
     }
+    // Critical for HTTP Range (206 Partial Content) seeking: prevents transparent gzip compression
+    // from corrupting byte offsets / Content-Length and bouncing seeks back to 0:00.
+    defaultHeaders["Accept-Encoding"] = "identity"
 
     val okHttpFactory = OkHttpDataSource.Factory(StreamXNetwork.streamClient)
         .setUserAgent(userAgent)
         .setDefaultRequestProperties(defaultHeaders)
 
-    // Direct OkHttpDataSource (no SimpleCache wrapper) guarantees clean HTTP Range seeks on signed
-    // 4K/1080p MP4/MKV/redirecting URLs without cache-key/length mismatches resetting playback to 0:00.
     return DefaultDataSource.Factory(context, okHttpFactory)
 }
 
 /**
- * CloudStream-style video player powered by AndroidX Media3 ExoPlayer + NextLib (FFmpeg):
- * - Opens instantly (0ms) and streams links live with a central **"Skip Loading"** button
- * - Continues loading higher-quality / 4K / backup links silently in the background
+ * Ultra-fast CloudStream-style video player powered by AndroidX Media3 ExoPlayer + NextLib (FFmpeg):
+ * - Opens instantly (0 ms delay) and starts playing the very first valid stream immediately
+ * - Continues discovering additional / 4K / backup links silently in the background
  * - Hardware 4K / HDR / HEVC decoding + NextLib FFmpeg audio (E-AC-3, AC-3, DTS, TrueHD, Opus)
- * - Instant source / 4K switching inside the same live player surface without losing timestamp
- * - Full iOS Liquid Glass controls, double-tap seek, brightness/volume swipes, audio/sub/speed sheets
+ * - Clean Range seeking with Accept-Encoding: identity, seek lock, and non-seekable detection
+ * - Automatic 1-time transient retry & stale signed-URL refresh before reporting an error
  */
 @Composable
 fun StreamXPlayerScreen(
@@ -281,6 +285,7 @@ fun StreamXPlayerScreen(
     onPreviousEpisode: (Episode) -> Unit = {},
     onResolveSources: suspend () -> Result<List<StreamSource>> = { Result.success(emptyList()) },
     onResolveSourcesStreaming: (() -> Flow<StreamSource>)? = null,
+    onForceRefreshSourcesStreaming: (() -> Flow<StreamSource>)? = null,
     onClosePlayer: () -> Unit
 ) {
     val context = LocalContext.current
@@ -306,17 +311,17 @@ fun StreamXPlayerScreen(
         }
     }
 
-    // Live progressive sources list (CloudStream-style!)
     val liveSources = remember(episode.id) {
         mutableStateListOf<StreamSource>().apply {
             addAll(sources.distinctBy { it.url })
         }
     }
     val attemptedIds = remember(episode.id) { mutableSetOf<String>() }
+    val retriedUrls = remember(episode.id) { mutableSetOf<String>() }
 
     var selectedSource by remember(episode.id) { mutableStateOf<StreamSource?>(null) }
     var isResolving by remember(episode.id) { mutableStateOf(sources.isEmpty()) }
-    var userSkippedLoading by remember(episode.id) { mutableStateOf(false) }
+    var hasRefreshedStaleSources by remember(episode.id) { mutableStateOf(false) }
     var hasStartedPlayback by remember(episode.id) { mutableStateOf(false) }
     var playbackError by remember(episode.id) { mutableStateOf<String?>(null) }
 
@@ -326,7 +331,9 @@ fun StreamXPlayerScreen(
     var bufferedPositionMs by remember { mutableLongStateOf(0L) }
     var totalDurationMs by remember { mutableLongStateOf(0L) }
     var isDraggingSlider by remember { mutableStateOf(false) }
-    var sliderDragMs by remember { mutableLongStateOf(0L) }
+    var sliderDragMs by remember { mutableLongStateOf(initialPositionMs) }
+    var pendingSeekTargetMs by remember { mutableLongStateOf(-1L) }
+    var pendingSeekUntilMs by remember { mutableLongStateOf(0L) }
 
     var showControls by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
@@ -362,21 +369,21 @@ fun StreamXPlayerScreen(
         }
     }
 
-    // Build shared ExoPlayer with FFmpeg audio-first factory (guaranteed 4K/1080p sound) + fast LoadControl + OkHttp HTTP/2 pool
+    // Fast-start ExoPlayer tuned for instant open, smooth 4K/1080p playback, and low GC overhead
     val exoPlayer = remember {
         val renderersFactory = StreamXRenderersFactory(context)
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 30_000,
-                /* maxBufferMs = */ 120_000,
-                /* bufferForPlaybackMs = */ 2_000,
-                /* bufferForPlaybackAfterRebufferMs = */ 4_000
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 50_000,
+                /* bufferForPlaybackMs = */ 1_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_500
             )
-            // Generous 150 MB buffer budget so 4K 20-60 Mbps streams stay rock-solid without stalling
-            .setTargetBufferBytes(150 * 1024 * 1024)
-            .setBackBuffer(/* backBufferDurationMs = */ 30_000, /* retainBackBufferFromKeyframe = */ true)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            // 64 MB buffer keeps 4K silky smooth without GC stalls on mobile RAM
+            .setTargetBufferBytes(64 * 1024 * 1024)
+            .setBackBuffer(/* backBufferDurationMs = */ 15_000, /* retainBackBufferFromKeyframe = */ true)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
         val audioAttrs = AudioAttributes.Builder()
@@ -393,7 +400,6 @@ fun StreamXPlayerScreen(
             .build()
             .apply {
                 volume = 1.0f
-                // CLOSEST_SYNC avoids decoding from far-away keyframes on 4K HEVC/H.264 seeks.
                 setSeekParameters(SeekParameters.CLOSEST_SYNC)
                 trackSelectionParameters = trackSelectionParameters
                     .buildUpon()
@@ -403,7 +409,29 @@ fun StreamXPlayerScreen(
             }
     }
 
-    // Play a given source inside the SAME live ExoPlayer instance (instant 4K switch!)
+    fun safeCurrentPositionMs(): Long {
+        if (pendingSeekTargetMs >= 0L && System.currentTimeMillis() < pendingSeekUntilMs) {
+            return pendingSeekTargetMs
+        }
+        return exoPlayer.currentPosition.coerceAtLeast(0L)
+    }
+
+    fun commitSeek(targetMs: Long, feedback: Pair<String, ImageVector>? = null) {
+        val dur = exoPlayer.duration.coerceAtLeast(totalDurationMs)
+        val clamped = if (dur > 0L) targetMs.coerceIn(0L, dur) else targetMs.coerceAtLeast(0L)
+        if (exoPlayer.playbackState == Player.STATE_READY && !exoPlayer.isCurrentMediaItemSeekable) {
+            showGesture("Server blocks skipping · switch source", Icons.Default.Refresh)
+            return
+        }
+        pendingSeekTargetMs = clamped
+        pendingSeekUntilMs = System.currentTimeMillis() + 2_000L
+        currentPositionMs = clamped
+        sliderDragMs = clamped
+        exoPlayer.seekTo(clamped)
+        if (feedback != null) showGesture(feedback.first, feedback.second)
+        controlsHideKey = System.currentTimeMillis()
+    }
+
     fun loadSource(source: StreamSource, seekPosMs: Long) {
         StreamXPlayerLogger.logInit(source)
         playbackError = null
@@ -414,10 +442,11 @@ fun StreamXPlayerScreen(
         try {
             val dataSourceFactory = buildDataSourceFactory(context, source)
             val mediaItem = buildMedia3Item(source)
-            val errorPolicy = DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 6)
+            val errorPolicy = DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 4)
+            // Keep constant-bitrate seeking ONLY as fallback when a file lacks an index (never force
+            // it over VBR MP4/MKV cues, which can land in invalid bytes and bounce back to 0:00).
             val extractorsFactory = DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
-                .setConstantBitrateSeekingAlwaysEnabled(true)
                 .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES)
             val lower = source.url.lowercase()
             val fmt = source.format.lowercase()
@@ -440,6 +469,14 @@ fun StreamXPlayerScreen(
                 }
             }
             val safeStartMs = seekPosMs.coerceAtLeast(0L)
+            if (safeStartMs > 0L) {
+                pendingSeekTargetMs = safeStartMs
+                pendingSeekUntilMs = System.currentTimeMillis() + 2_500L
+                currentPositionMs = safeStartMs
+                sliderDragMs = safeStartMs
+            } else {
+                pendingSeekTargetMs = -1L
+            }
             exoPlayer.setMediaSource(mediaSource, safeStartMs)
             exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
             exoPlayer.setPlaybackSpeed(currentSpeed)
@@ -458,28 +495,70 @@ fun StreamXPlayerScreen(
             .maxByOrNull { qualityRank(it.quality) }
     }
 
-    fun tryFallback(reason: String) {
+    fun refreshFreshSources() {
+        val refreshFn = onForceRefreshSourcesStreaming ?: return
+        hasRefreshedStaleSources = true
+        isResolving = true
+        playbackError = null
+        coroutineScope.launch {
+            var startedFresh = false
+            try {
+                refreshFn().collect { newSource ->
+                    if (liveSources.none { it.url == newSource.url }) {
+                        liveSources.add(newSource)
+                    }
+                    if (!startedFresh && !attemptedIds.contains(newSource.url)) {
+                        startedFresh = true
+                        val resumeAt = safeCurrentPositionMs()
+                        loadSource(newSource, resumeAt)
+                    }
+                }
+            } catch (e: Exception) {
+                StreamXPlayerLogger.logError("Fresh source refresh failed", e)
+            } finally {
+                isResolving = false
+                if (!startedFresh && playbackError == null && !hasStartedPlayback) {
+                    playbackError = "Unable to play this video. Try another source or check connection."
+                }
+            }
+        }
+    }
+
+    fun tryFallback(error: PlaybackException) {
         val current = selectedSource
+        val resumeAt = maxOf(safeCurrentPositionMs(), currentPositionMs).coerceAtLeast(0L)
+
+        // Retry once on the exact same URL for transient network resets before abandoning it.
+        val isTransientNet = error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+            error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT
+        if (current != null && isTransientNet && retriedUrls.add(current.url)) {
+            StreamXPlayerLogger.logFallback(current.id, current.id, "retry ${error.errorCodeName}")
+            loadSource(current, resumeAt)
+            return
+        }
+
         if (current != null) attemptedIds.add(current.url)
         val next = pickBestSource(liveSources)
         if (next != null) {
-            val resumeAt = maxOf(exoPlayer.currentPosition, currentPositionMs, sliderDragMs).coerceAtLeast(0L)
-            StreamXPlayerLogger.logFallback(current?.id ?: "none", next.id, reason)
+            StreamXPlayerLogger.logFallback(current?.id ?: "none", next.id, error.errorCodeName)
             showGesture("Switching to ${next.quality}…", Icons.Default.Refresh)
             loadSource(next, resumeAt)
+        } else if (!hasRefreshedStaleSources && onForceRefreshSourcesStreaming != null) {
+            showGesture("Refreshing links…", Icons.Default.Refresh)
+            refreshFreshSources()
         } else if (!isResolving) {
-            playbackError = "Unable to play this video ($reason). Try another source."
+            playbackError = "Unable to play this video (${error.errorCodeName}). Try another source."
             isBuffering = false
         }
     }
 
-    // Progressive CloudStream-style source streaming
+    // ZERO-DELAY instant playback: start the very first link immediately as it arrives!
     LaunchedEffect(episode.id) {
         if (sources.isNotEmpty()) {
             val best = pickBestSource(liveSources)
-            if (best != null) {
-                loadSource(best, initialPositionMs)
-            }
+            if (best != null) loadSource(best, initialPositionMs)
             isResolving = false
             return@LaunchedEffect
         }
@@ -493,6 +572,10 @@ fun StreamXPlayerScreen(
                 streamingFn().collect { newSource ->
                     if (liveSources.none { it.url == newSource.url }) {
                         liveSources.add(newSource)
+                        if (!hasStartedPlayback) {
+                            // Instant 0 ms start — zero artificial Skip Loading wait!
+                            loadSource(newSource, initialPositionMs)
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -530,25 +613,7 @@ fun StreamXPlayerScreen(
         }
     }
 
-    // Smart CloudStream auto-start: start playing right after Skip Loading OR briefly after first good link arrives
-    LaunchedEffect(liveSources.size, userSkippedLoading, hasStartedPlayback) {
-        if (hasStartedPlayback || liveSources.isEmpty()) return@LaunchedEffect
-
-        if (userSkippedLoading) {
-            val best = pickBestSource(liveSources)
-            if (best != null) loadSource(best, initialPositionMs)
-            return@LaunchedEffect
-        }
-
-        val hasHd = liveSources.any { qualityRank(it.quality) >= 3000 } // 1080p or 4K
-        delay(if (hasHd) 1_100L else 2_000L)
-        if (!hasStartedPlayback && liveSources.isNotEmpty()) {
-            val best = pickBestSource(liveSources)
-            if (best != null) loadSource(best, initialPositionMs)
-        }
-    }
-
-    // ExoPlayer listener for state, tracks, and instant fallback
+    // ExoPlayer listener for state, seek confirmation, tracks, and instant fallback
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -556,12 +621,26 @@ fun StreamXPlayerScreen(
                 if (playbackState == Player.STATE_READY) {
                     totalDurationMs = exoPlayer.duration.coerceAtLeast(0L)
                     playbackError = null
+                    pendingSeekTargetMs = -1L
                 }
                 if (playbackState == Player.STATE_ENDED) {
                     val idx = allEpisodes.indexOfFirst { it.id == episode.id }
                     if (idx in 0 until allEpisodes.lastIndex) {
                         onNextEpisode(allEpisodes[idx + 1])
                     }
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    val np = newPosition.positionMs.coerceAtLeast(0L)
+                    currentPositionMs = np
+                    if (!isDraggingSlider) sliderDragMs = np
+                    pendingSeekTargetMs = -1L
                 }
             }
 
@@ -599,7 +678,6 @@ fun StreamXPlayerScreen(
                 audioTracks = aList
                 subtitleTracks = sList
 
-                // Safety net: if a 4K/1080p stream has supported audio tracks but none is selected, select the first one automatically.
                 if (aList.isNotEmpty() && aList.none { it.isSelected }) {
                     val first = aList.first()
                     exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
@@ -612,13 +690,13 @@ fun StreamXPlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 StreamXPlayerLogger.logError("ExoPlayer error: ${error.errorCodeName}", error)
-                tryFallback(error.errorCodeName)
+                tryFallback(error)
             }
         }
         exoPlayer.addListener(listener)
 
         onDispose {
-            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val pos = safeCurrentPositionMs()
             val dur = exoPlayer.duration.coerceAtLeast(0L)
             if (dur > 0L) onPositionUpdate(pos, dur)
             exoPlayer.removeListener(listener)
@@ -645,18 +723,20 @@ fun StreamXPlayerScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Lightweight 250ms UI position ticker (also reports resume position to DB)
-    LaunchedEffect(exoPlayer, isDraggingSlider) {
+    // Seek-aware 500ms UI position ticker (never overwrites an active in-flight seek!)
+    LaunchedEffect(exoPlayer) {
         while (true) {
             if (!isDraggingSlider) {
-                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val now = System.currentTimeMillis()
+                val seekPending = pendingSeekTargetMs >= 0L && now < pendingSeekUntilMs
+                val pos = if (seekPending) pendingSeekTargetMs else exoPlayer.currentPosition.coerceAtLeast(0L)
                 val dur = exoPlayer.duration.coerceAtLeast(0L)
                 val buf = exoPlayer.bufferedPosition.coerceAtLeast(0L)
                 currentPositionMs = pos
                 sliderDragMs = pos
                 totalDurationMs = dur
                 bufferedPositionMs = buf
-                if (dur > 0L) onPositionUpdate(pos, dur)
+                if (dur > 0L && !seekPending) onPositionUpdate(pos, dur)
             }
             delay(500)
         }
@@ -724,18 +804,17 @@ fun StreamXPlayerScreen(
                             if (isLocked) return@detectTapGestures
                             val width = size.width
                             if (offset.x < width * 0.42f) {
-                                val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
-                                exoPlayer.seekTo(target)
-                                showGesture("-10s", Icons.Default.Replay10)
+                                val target = (safeCurrentPositionMs() - 10_000L).coerceAtLeast(0L)
+                                commitSeek(target, "-10s" to Icons.Default.Replay10)
                             } else if (offset.x > width * 0.58f) {
-                                val dur = exoPlayer.duration.coerceAtLeast(0L)
-                                val target = if (dur > 0) (exoPlayer.currentPosition + 10_000L).coerceAtMost(dur) else exoPlayer.currentPosition + 10_000L
-                                exoPlayer.seekTo(target)
-                                showGesture("+10s", Icons.Default.Forward10)
+                                val dur = exoPlayer.duration.coerceAtLeast(totalDurationMs)
+                                val base = safeCurrentPositionMs()
+                                val target = if (dur > 0) (base + 10_000L).coerceAtMost(dur) else base + 10_000L
+                                commitSeek(target, "+10s" to Icons.Default.Forward10)
                             } else {
                                 if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                                controlsHideKey = System.currentTimeMillis()
                             }
-                            controlsHideKey = System.currentTimeMillis()
                         }
                     )
                 }
@@ -764,89 +843,28 @@ fun StreamXPlayerScreen(
                 }
         )
 
-        // CloudStream-style LIVE Loading Overlay with "Skip Loading" button!
+        // Lightweight instant loading spinner (replaces laggy Skip Loading section)
         val showInitialLoading = !hasStartedPlayback && playbackError == null
         if (showInitialLoading) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xD9000000)),
+                    .background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(24.dp)
-                ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator(
                         color = Color.White,
-                        strokeWidth = 3.dp,
-                        modifier = Modifier.size(46.dp)
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(38.dp)
                     )
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = if (liveSources.isEmpty()) "Finding streams…" else "Loading sources · ${liveSources.size} found",
-                        color = Color.White,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.2).sp
+                        text = "Starting playback…",
+                        color = StreamXTextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    if (liveSources.isNotEmpty()) {
-                        val badges = liveSources.map { it.quality }.distinct().sortedByDescending { qualityRank(it) }.take(4)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            badges.forEach { q ->
-                                Surface(
-                                    color = if (q.contains("4K", true)) IosOrange.copy(alpha = 0.25f) else Color(0x28FFFFFF),
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(0.5.dp, if (q.contains("4K", true)) IosOrange else Color(0x33FFFFFF))
-                                ) {
-                                    Text(
-                                        text = q,
-                                        color = if (q.contains("4K", true)) IosOrange else Color.White,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(18.dp))
-                        // Prominent CloudStream "Skip Loading" pill button!
-                        Row(
-                            modifier = Modifier
-                                .height(46.dp)
-                                .iosPressable(pressedScale = 0.94f) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    userSkippedLoading = true
-                                }
-                                .clip(RoundedCornerShape(23.dp))
-                                .background(Color.White)
-                                .padding(horizontal = 26.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FastForward,
-                                contentDescription = null,
-                                tint = Color.Black,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Skip Loading",
-                                color = Color.Black,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = mediaTitle,
-                            color = StreamXTextSecondary,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                 }
             }
         }
@@ -887,8 +905,13 @@ fun StreamXPlayerScreen(
                                 .height(42.dp)
                                 .iosPressable {
                                     attemptedIds.clear()
+                                    retriedUrls.clear()
                                     val src = selectedSource ?: liveSources.firstOrNull()
-                                    if (src != null) loadSource(src, currentPositionMs)
+                                    if (src != null) {
+                                        loadSource(src, maxOf(safeCurrentPositionMs(), currentPositionMs))
+                                    } else if (onForceRefreshSourcesStreaming != null) {
+                                        refreshFreshSources()
+                                    }
                                 }
                                 .clip(RoundedCornerShape(21.dp))
                                 .background(Color.White)
@@ -1060,8 +1083,7 @@ fun StreamXPlayerScreen(
                             contentDescription = "Back 10s",
                             size = 50.dp,
                             onClick = {
-                                exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                                controlsHideKey = System.currentTimeMillis()
+                                commitSeek((safeCurrentPositionMs() - 10_000L).coerceAtLeast(0L))
                             }
                         )
                         Box(
@@ -1088,10 +1110,10 @@ fun StreamXPlayerScreen(
                             contentDescription = "Forward 10s",
                             size = 50.dp,
                             onClick = {
-                                val dur = exoPlayer.duration.coerceAtLeast(0L)
-                                val target = if (dur > 0) (exoPlayer.currentPosition + 10_000L).coerceAtMost(dur) else exoPlayer.currentPosition + 10_000L
-                                exoPlayer.seekTo(target)
-                                controlsHideKey = System.currentTimeMillis()
+                                val dur = exoPlayer.duration.coerceAtLeast(totalDurationMs)
+                                val base = safeCurrentPositionMs()
+                                val target = if (dur > 0) (base + 10_000L).coerceAtMost(dur) else base + 10_000L
+                                commitSeek(target)
                             }
                         )
                         if (hasNext) {
@@ -1127,9 +1149,7 @@ fun StreamXPlayerScreen(
                                 }
                             },
                             onSeekCommitted = { targetMs ->
-                                exoPlayer.seekTo(targetMs)
-                                currentPositionMs = targetMs
-                                sliderDragMs = targetMs
+                                commitSeek(targetMs)
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1220,7 +1240,7 @@ fun StreamXPlayerScreen(
                             .clickable {
                                 showSourcesSheet = false
                                 if (!active) {
-                                    val keepPos = exoPlayer.currentPosition.coerceAtLeast(currentPositionMs)
+                                    val keepPos = maxOf(safeCurrentPositionMs(), currentPositionMs)
                                     loadSource(src, keepPos)
                                     showGesture("Switched to ${src.quality}", Icons.Default.HighQuality)
                                 }

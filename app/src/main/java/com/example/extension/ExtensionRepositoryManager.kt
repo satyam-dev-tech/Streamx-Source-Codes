@@ -671,7 +671,7 @@ class ExtensionRepositoryManager(
         val perProvider = providers.map { provider ->
             async(Dispatchers.IO) {
                 try {
-                    withTimeout(10_000) { provider.getHomeCatalog() }
+                    withTimeout(18_000) { provider.getHomeCatalog() }
                 } catch (e: Exception) {
                     HomeCatalog.EMPTY
                 }
@@ -962,6 +962,10 @@ class ExtensionRepositoryManager(
         return if (System.currentTimeMillis() - entry.savedAtMs < SOURCES_CACHE_TTL_MS) entry.sources else emptyList()
     }
 
+    fun invalidateSourcesCache(mediaId: String, episodeId: String) {
+        sourcesCache.remove("$mediaId::$episodeId")
+    }
+
     fun getCachedSubtitles(mediaId: String, episodeId: String): List<SubtitleTrack> =
         subtitlesCache["$mediaId::$episodeId"].orEmpty()
 
@@ -972,14 +976,15 @@ class ExtensionRepositoryManager(
      */
     fun resolveSourcesStreaming(
         media: MediaItem,
-        episode: com.example.model.Episode
+        episode: com.example.model.Episode,
+        forceRefresh: Boolean = false
     ): Flow<StreamSource> = channelFlow {
         val key = "${media.id}::${episode.id}"
-        if (episode.streamSources.isNotEmpty()) {
+        if (!forceRefresh && episode.streamSources.isNotEmpty()) {
             episode.streamSources.forEach { send(it) }
             return@channelFlow
         }
-        val cached = getCachedSources(media.id, episode.id)
+        val cached = if (forceRefresh) emptyList() else getCachedSources(media.id, episode.id)
         if (cached.isNotEmpty()) {
             cached.forEach { send(it) }
             return@channelFlow
@@ -1371,6 +1376,60 @@ class ExtensionRepositoryManager(
             }
         }
 
+        private fun toStreamSource(link: com.lagradost.cloudstream3.utils.ExtractorLink, idx: Int): StreamSource? {
+            var url = link.url.trim()
+            if (url.isBlank()) return null
+            if (url.startsWith("//")) url = "https:$url"
+            val lower = url.lowercase()
+            val qualityName = when (link.quality) {
+                2160 -> "4K"
+                1440 -> "1440p"
+                1080 -> "1080p"
+                720 -> "720p"
+                480 -> "480p"
+                360 -> "360p"
+                else -> if (link.quality > 0) "${link.quality}p" else "Auto"
+            }
+            val formatName = when {
+                link.isM3u8 || lower.contains(".m3u8") -> "HLS"
+                link.isDash || lower.contains(".mpd") -> "DASH"
+                lower.contains(".mkv") -> "MKV"
+                lower.contains(".webm") -> "WEBM"
+                else -> "MP4"
+            }
+            val mergedHeaders = LinkedHashMap<String, String>()
+            try {
+                mergedHeaders.putAll(link.allHeaders)
+            } catch (_: Throwable) {
+                mergedHeaders.putAll(link.headers)
+            }
+            val referer = link.referer.trim()
+            if (referer.isNotBlank() && mergedHeaders.keys.none { it.equals("referer", ignoreCase = true) }) {
+                mergedHeaders["Referer"] = referer
+            }
+            if (referer.startsWith("http", ignoreCase = true) &&
+                mergedHeaders.keys.none { it.equals("origin", ignoreCase = true) }
+            ) {
+                runCatching {
+                    val u = java.net.URI(referer)
+                    if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) {
+                        val port = if (u.port > 0 && u.port != 80 && u.port != 443) ":${u.port}" else ""
+                        mergedHeaders["Origin"] = "${u.scheme}://${u.host}$port"
+                    }
+                }
+            }
+            return StreamSource(
+                id = "src_$idx",
+                name = link.name.ifBlank { mainApi.name },
+                quality = qualityName,
+                url = url,
+                format = formatName,
+                isAuthorized = true,
+                providerName = mainApi.name,
+                headers = mergedHeaders
+            )
+        }
+
         override fun getEpisodeSourcesStreaming(media: MediaItem, episode: Episode): Flow<StreamSource> = channelFlow {
             val targetData = episode.contentId.ifBlank { media.contentId }
             Log.d("Cs3ProviderAdapter", "[Sources STREAM] Starting loadLinks via '${mainApi.name}' for: '$targetData'")
@@ -1397,30 +1456,7 @@ class ExtensionRepositoryManager(
                         }
                     },
                     callback = { link ->
-                        val url = link.url
-                        if (url.isNotBlank()) {
-                            val idx = counter.incrementAndGet()
-                            val qualityName = when (link.quality) {
-                                1080 -> "1080p"
-                                720 -> "720p"
-                                480 -> "480p"
-                                360 -> "360p"
-                                2160 -> "4K"
-                                else -> if (link.quality > 0) "${link.quality}p" else "Auto"
-                            }
-                            val formatName = if (link.isM3u8) "HLS" else "MP4"
-                            val source = StreamSource(
-                                id = "src_$idx",
-                                name = link.name.ifBlank { mainApi.name },
-                                quality = qualityName,
-                                url = url,
-                                format = formatName,
-                                isAuthorized = true,
-                                providerName = mainApi.name,
-                                headers = link.headers ?: emptyMap()
-                            )
-                            trySend(source)
-                        }
+                        toStreamSource(link, counter.incrementAndGet())?.let { trySend(it) }
                     }
                 )
             } catch (e: Throwable) {
@@ -1434,6 +1470,7 @@ class ExtensionRepositoryManager(
                 Log.d("Cs3ProviderAdapter", "[Sources] Resolving links via MainAPI '${mainApi.name}' for: '$targetData'")
                 val sources = Collections.synchronizedList(mutableListOf<StreamSource>())
                 val subtitles = Collections.synchronizedList(mutableListOf<SubtitleTrack>())
+                val counter = java.util.concurrent.atomic.AtomicInteger(0)
 
                 val success = mainApi.loadLinks(
                     data = targetData,
@@ -1454,30 +1491,7 @@ class ExtensionRepositoryManager(
                         }
                     },
                     callback = { link ->
-                        val url = link.url
-                        if (url.isNotBlank()) {
-                            val qualityName = when (link.quality) {
-                                1080 -> "1080p"
-                                720 -> "720p"
-                                480 -> "480p"
-                                360 -> "360p"
-                                2160 -> "4K"
-                                else -> if (link.quality > 0) "${link.quality}p" else "Auto"
-                            }
-                            val formatName = if (link.isM3u8) "HLS" else "MP4"
-                            sources.add(
-                                StreamSource(
-                                    id = "src_${sources.size + 1}",
-                                    name = link.name.ifBlank { mainApi.name },
-                                    quality = qualityName,
-                                    url = url,
-                                    format = formatName,
-                                    isAuthorized = true,
-                                    providerName = mainApi.name,
-                                    headers = link.headers ?: emptyMap()
-                                )
-                            )
-                        }
+                        toStreamSource(link, counter.incrementAndGet())?.let { sources.add(it) }
                     }
                 )
 

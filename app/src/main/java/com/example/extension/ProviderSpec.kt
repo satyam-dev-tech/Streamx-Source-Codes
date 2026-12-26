@@ -66,7 +66,8 @@ internal object ProviderHttp {
     val client: OkHttpClient
         get() = com.example.network.StreamXNetwork.providerClient
 
-    const val USER_AGENT = "StreamX/3.5 (Android; declarative-provider)"
+    const val USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     suspend fun getJson(
         url: String,
@@ -77,6 +78,7 @@ internal object ProviderHttp {
             .url(url)
             .header("User-Agent", USER_AGENT)
             .header("Accept", "application/json, text/plain, */*")
+            .header("Accept-Language", "en-US,en;q=0.9")
             .apply { headers.forEach { (k, v) -> header(k, v) } }
             .build()
 

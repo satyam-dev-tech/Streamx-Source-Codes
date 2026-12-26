@@ -490,6 +490,10 @@ fun StreamXMainApp() {
                                 onResolveSourcesStreaming = {
                                     app.extensionManager.resolveSourcesStreaming(screen.media, screen.episode)
                                 },
+                                onForceRefreshSourcesStreaming = {
+                                    app.extensionManager.invalidateSourcesCache(screen.media.id, screen.episode.id)
+                                    app.extensionManager.resolveSourcesStreaming(screen.media, screen.episode, forceRefresh = true)
+                                },
                                 onClosePlayer = { popBack() }
                             )
                         }
