@@ -2,6 +2,7 @@ package com.example.download
 
 import android.content.Context
 import android.os.StatFs
+import android.util.Log
 import com.example.data.local.DownloadDao
 import com.example.data.local.DownloadEntity
 import com.example.data.local.StreamXPreferences
@@ -38,6 +39,7 @@ import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.net.URI
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -75,11 +77,14 @@ private data class HlsSegment(
 )
 
 /**
- * High-speed multi-connection download manager for offline movies & episodes:
- * - Preserves custom HTTP headers (`Referer`, `Origin`, `User-Agent`, `Cookie`) across pause/resume/retry.
- * - Parallel HTTP Range segmentation for progressive MP4/MKV/WEBM files with 256 KB buffers.
+ * Resilient offline download manager for movies & episodes:
+ * - Deterministic short SHA-256 filenames (`dl_<16-hex>`) eliminate `ENAMETOOLONG` crashes on long
+ *   CloudStream `.cs3` URL IDs!
+ * - Preserves & safely sanitizes custom HTTP headers across pause/resume/retry.
+ * - Parallel HTTP Range segmentation with 3x segment retry AND automatic fallback to single-stream
+ *   HTTP/1.1 download if a CDN rejects/throttles parallel Range connections.
  * - Full HLS (`.m3u8`) offline downloader supporting master playlists, `#EXT-X-MAP`, and AES-128 keys.
- * - Atomic finalization & real-time speed/ETA telemetry.
+ * - Captures and exposes exact failure reasons (`failureReasons`) for transparent UI debugging.
  */
 class DownloadManager(
     private val context: Context,
@@ -89,6 +94,7 @@ class DownloadManager(
     private val client: OkHttpClient = StreamXNetwork.downloadClient
 ) {
     companion object {
+        private const val TAG = "StreamXDownload"
         private const val IO_BUFFER_BYTES = 256 * 1024                // 256 KB per stream
         private const val MIN_PARALLEL_BYTES = 2L * 1024L * 1024L     // 2 MB threshold for multi-segment
         private const val DB_FLUSH_INTERVAL_MS = 1000L
@@ -97,6 +103,19 @@ class DownloadManager(
         private const val DEFAULT_THREADS = 4
         private const val DEFAULT_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+        fun makeSafeDownloadId(mediaId: String, episodeId: String): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest("$mediaId::$episodeId".toByteArray(Charsets.UTF_8))
+            val hex = buildString(16) {
+                for (i in 0 until 8) {
+                    val b = digest[i].toInt() and 0xFF
+                    append("0123456789abcdef"[b ushr 4])
+                    append("0123456789abcdef"[b and 0x0F])
+                }
+            }
+            return "dl_$hex"
+        }
     }
 
     private val activeJobs = ConcurrentHashMap<String, Job>()
@@ -104,12 +123,19 @@ class DownloadManager(
     private val _liveMetrics = MutableStateFlow<Map<String, DownloadMetrics>>(emptyMap())
     val liveMetrics: StateFlow<Map<String, DownloadMetrics>> = _liveMetrics.asStateFlow()
 
+    private val _failureReasons = MutableStateFlow<Map<String, String>>(emptyMap())
+    val failureReasons: StateFlow<Map<String, String>> = _failureReasons.asStateFlow()
+
     val allDownloads: Flow<List<DownloadInfo>> = downloadDao.getAllDownloads().map { list ->
-        list.map { entity ->
+        val loadedErrors = HashMap<String, String>()
+        val infos = list.map { entity ->
             val status = try {
                 DownloadStatus.valueOf(entity.status)
             } catch (_: Exception) {
                 DownloadStatus.FAILED
+            }
+            if (status == DownloadStatus.FAILED && !_failureReasons.value.containsKey(entity.id)) {
+                readErrorFile(entity.id)?.let { loadedErrors[entity.id] = it }
             }
             DownloadInfo(
                 id = entity.id,
@@ -127,6 +153,10 @@ class DownloadManager(
                 timestamp = entity.timestamp
             )
         }
+        if (loadedErrors.isNotEmpty()) {
+            _failureReasons.update { it + loadedErrors }
+        }
+        infos
     }
 
     private fun getDownloadsDir(): File {
@@ -143,6 +173,26 @@ class DownloadManager(
 
     private fun getHeadersFile(downloadId: String): File =
         File(getDownloadsDir(), "${downloadId}.headers.json")
+
+    private fun getErrorFile(downloadId: String): File =
+        File(getDownloadsDir(), "${downloadId}.err")
+
+    private fun saveFailureReason(downloadId: String, reason: String) {
+        val clean = reason.trim().ifBlank { "Download failed" }
+        Log.e(TAG, "[$downloadId] FAILED: $clean")
+        _failureReasons.update { it + (downloadId to clean) }
+        runCatching { getErrorFile(downloadId).writeText(clean) }
+    }
+
+    private fun clearFailureReason(downloadId: String) {
+        _failureReasons.update { it - downloadId }
+        runCatching { getErrorFile(downloadId).delete() }
+    }
+
+    private fun readErrorFile(downloadId: String): String? = runCatching {
+        val f = getErrorFile(downloadId)
+        if (f.exists()) f.readText().takeIf { it.isNotBlank() } else null
+    }.getOrNull()
 
     private fun saveHeaders(downloadId: String, headers: Map<String, String>) {
         if (headers.isEmpty()) return
@@ -168,17 +218,33 @@ class DownloadManager(
         }.getOrDefault(emptyMap())
     }
 
-    private fun applyHeaders(builder: Request.Builder, headers: Map<String, String>): Request.Builder {
+    private fun applyHeaders(
+        builder: Request.Builder,
+        headers: Map<String, String>,
+        minimal: Boolean = false
+    ): Request.Builder {
         var hasUa = false
-        headers.forEach { (k, v) ->
+        var uaValue = DEFAULT_UA
+        headers.forEach { (rawK, rawV) ->
+            val k = rawK.trim()
+            val v = rawV.trim()
+            if (k.isBlank() || v.isBlank()) return@forEach
             val lower = k.lowercase()
             if (lower == "host" || lower == "range" || lower == "content-length" || lower == "accept-encoding") {
                 return@forEach
             }
-            if (lower == "user-agent") hasUa = true
-            builder.header(k, v)
+            if (lower == "user-agent") {
+                hasUa = true
+                uaValue = v
+                return@forEach
+            }
+            if (!minimal) {
+                runCatching { builder.header(k, v) }
+            }
         }
-        if (!hasUa) builder.header("User-Agent", DEFAULT_UA)
+        runCatching { builder.header("User-Agent", if (hasUa) uaValue else DEFAULT_UA) }
+            .onFailure { builder.header("User-Agent", DEFAULT_UA) }
+        builder.header("Accept", "*/*")
         builder.header("Accept-Encoding", "identity")
         return builder
     }
@@ -220,13 +286,14 @@ class DownloadManager(
     ) {
         val cleanUrl = normalizeDownloadUrl(streamUrl)
         if (cleanUrl.isBlank()) return
-        val safeIdPart = "${mediaId}_${episodeId}".replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val downloadId = "dl_$safeIdPart"
+        val downloadId = makeSafeDownloadId(mediaId, episodeId)
         val ext = chooseExtension(cleanUrl, format)
         val targetFile = File(getDownloadsDir(), "${downloadId}.$ext")
 
         // Avoid duplicating an already running job.
         activeJobs[downloadId]?.let { if (it.isActive) return }
+
+        clearFailureReason(downloadId)
 
         val effectiveHeaders = if (headers.isNotEmpty()) {
             saveHeaders(downloadId, headers)
@@ -332,6 +399,7 @@ class DownloadManager(
         var totalBytes = 0L
 
         try {
+            getDownloadsDir().mkdirs()
             val desiredThreads = resolveThreadCount()
 
             if (isHlsUrl(url, format)) {
@@ -367,155 +435,54 @@ class DownloadManager(
             val useParallel = supportsRanges && probedLength >= MIN_PARALLEL_BYTES && desiredThreads > 1
 
             if (useParallel) {
-                val segments = loadOrCreateSegments(metaFile, url, probedLength, desiredThreads, tempFile)
-                val initialDone = segments.sumOf { it.downloaded }
-                downloadedCounter.set(initialDone)
-
-                RandomAccessFile(tempFile, "rw").use { raf ->
-                    if (raf.length() != probedLength) raf.setLength(probedLength)
-                }
-
-                val reporterJob = coroutineScope.launchReporter(
-                    downloadId = downloadId,
-                    baseEntity = baseEntity,
-                    totalBytes = probedLength,
-                    activeConnections = desiredThreads,
-                    downloadedCounter = downloadedCounter,
-                    metaFile = metaFile,
-                    url = url,
-                    segments = segments
-                )
-
                 try {
-                    val fileChannel = RandomAccessFile(tempFile, "rw").channel
-                    fileChannel.use { channel ->
-                        coroutineScope {
-                            segments.filter { !it.isComplete }.map { segment ->
-                                async(Dispatchers.IO) {
-                                    downloadSegment(url, segment, channel, downloadedCounter, headers)
-                                }
-                            }.awaitAll()
-                        }
-                    }
-                } finally {
-                    reporterJob.cancel()
-                    saveSegmentsMeta(metaFile, url, probedLength, segments)
-                }
-
-                val finalDownloaded = segments.sumOf { it.downloaded }
-                if (finalDownloaded <= 0L || !tempFile.exists()) {
-                    throw IllegalStateException("Downloaded file is empty")
-                }
-                if (targetFile.exists()) targetFile.delete()
-                if (!tempFile.renameTo(targetFile)) {
-                    tempFile.copyTo(targetFile, overwrite = true)
-                    tempFile.delete()
-                }
-                metaFile.delete()
-
-                downloadDao.insertOrUpdate(
-                    baseEntity.copy(
-                        progress = 1.0f,
-                        downloadedBytes = finalDownloaded,
-                        totalBytes = if (totalBytes > 0L) totalBytes else finalDownloaded,
-                        status = DownloadStatus.COMPLETED.name,
-                        localFilePath = targetFile.absolutePath
+                    performParallelDownload(
+                        downloadId = downloadId,
+                        url = url,
+                        targetFile = targetFile,
+                        tempFile = tempFile,
+                        metaFile = metaFile,
+                        baseEntity = baseEntity,
+                        probedLength = probedLength,
+                        desiredThreads = desiredThreads.coerceAtMost(4),
+                        downloadedCounter = downloadedCounter,
+                        headers = headers
                     )
-                )
-            } else {
-                val existingBytes = if (tempFile.exists()) tempFile.length() else 0L
-                val canResume = supportsRanges && existingBytes > 0L && (totalBytes <= 0L || existingBytes < totalBytes)
-                downloadedCounter.set(if (canResume) existingBytes else 0L)
-
-                val requestBuilder = applyHeaders(Request.Builder().url(url), headers)
-                if (canResume) {
-                    requestBuilder.header("Range", "bytes=$existingBytes-")
+                    return
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (parallelErr: Exception) {
+                    // Many video CDNs throttle/refuse multi-connection Range requests (429/403/RST_STREAM).
+                    // Automatically reset and fall back to resilient single-stream download!
+                    Log.w(TAG, "[$downloadId] Parallel failed (${parallelErr.message}); falling back to single-stream")
+                    runCatching { metaFile.delete() }
+                    runCatching { tempFile.delete() }
+                    downloadedCounter.set(0L)
                 }
+            }
 
-                val reporterJob = coroutineScope.launchReporter(
+            val isHlsDetected = performSingleStreamDownload(
+                downloadId = downloadId,
+                url = url,
+                targetFile = targetFile,
+                tempFile = tempFile,
+                metaFile = metaFile,
+                baseEntity = baseEntity,
+                initialTotalBytes = totalBytes,
+                supportsRanges = supportsRanges,
+                downloadedCounter = downloadedCounter,
+                headers = headers
+            )
+            if (isHlsDetected) {
+                val hlsTarget = File(getDownloadsDir(), "${downloadId}.ts")
+                performHlsDownload(
                     downloadId = downloadId,
-                    baseEntity = baseEntity,
-                    totalBytes = totalBytes,
-                    activeConnections = 1,
-                    downloadedCounter = downloadedCounter,
-                    metaFile = null,
-                    url = url,
-                    segments = null
-                )
-
-                try {
-                    client.newCall(requestBuilder.build()).execute().use { response ->
-                        if (!response.isSuccessful) {
-                            throw IllegalStateException("HTTP ${response.code}")
-                        }
-                        val body = response.body ?: throw IllegalStateException("Empty response body")
-
-                        val appending = canResume && response.code == 206
-                        if (!appending) {
-                            downloadedCounter.set(0L)
-                            totalBytes = body.contentLength()
-                        } else if (totalBytes <= 0L) {
-                            val bodyLen = body.contentLength()
-                            if (bodyLen > 0L) totalBytes = existingBytes + bodyLen
-                        }
-
-                        val inputStream = body.byteStream()
-                        val buffer = ByteArray(IO_BUFFER_BYTES)
-                        // Peek first bytes in case an extensionless URL is actually an #EXTM3U playlist
-                        val firstRead = inputStream.read(buffer)
-                        if (firstRead <= 0) throw IllegalStateException("Empty stream body")
-                        val prefix = String(buffer, 0, firstRead.coerceAtMost(32), Charsets.UTF_8)
-                        if (!appending && prefix.trimStart('\uFEFF').startsWith("#EXTM3U")) {
-                            reporterJob.cancel()
-                            response.close()
-                            val hlsTarget = File(getDownloadsDir(), "${downloadId}.ts")
-                            performHlsDownload(
-                                downloadId = downloadId,
-                                playlistUrl = url,
-                                targetFile = hlsTarget,
-                                tempFile = tempFile,
-                                baseEntity = baseEntity.copy(localFilePath = hlsTarget.absolutePath),
-                                headers = headers,
-                                threadCount = desiredThreads.coerceAtMost(4)
-                            )
-                            return
-                        }
-
-                        BufferedOutputStream(FileOutputStream(tempFile, appending), IO_BUFFER_BYTES).use { out ->
-                            out.write(buffer, 0, firstRead)
-                            downloadedCounter.addAndGet(firstRead.toLong())
-                            var read: Int
-                            while (inputStream.read(buffer).also { read = it } != -1) {
-                                currentCoroutineContext().ensureActive()
-                                out.write(buffer, 0, read)
-                                downloadedCounter.addAndGet(read.toLong())
-                            }
-                            out.flush()
-                        }
-                    }
-                } finally {
-                    reporterJob.cancel()
-                }
-
-                val finalBytes = downloadedCounter.get()
-                if (finalBytes <= 0L || !tempFile.exists()) {
-                    throw IllegalStateException("Downloaded file is empty")
-                }
-                if (targetFile.exists()) targetFile.delete()
-                if (!tempFile.renameTo(targetFile)) {
-                    tempFile.copyTo(targetFile, overwrite = true)
-                    tempFile.delete()
-                }
-                metaFile.delete()
-
-                downloadDao.insertOrUpdate(
-                    baseEntity.copy(
-                        progress = 1.0f,
-                        downloadedBytes = finalBytes,
-                        totalBytes = if (totalBytes > 0L) totalBytes else finalBytes,
-                        status = DownloadStatus.COMPLETED.name,
-                        localFilePath = targetFile.absolutePath
-                    )
+                    playlistUrl = url,
+                    targetFile = hlsTarget,
+                    tempFile = tempFile,
+                    baseEntity = baseEntity.copy(localFilePath = hlsTarget.absolutePath),
+                    headers = headers,
+                    threadCount = desiredThreads.coerceAtMost(4)
                 )
             }
         } catch (e: CancellationException) {
@@ -530,7 +497,8 @@ class DownloadManager(
             )
             throw e
         } catch (e: Exception) {
-            e.printStackTrace()
+            val reason = "${e.javaClass.simpleName}: ${e.message ?: "Unknown error"}"
+            saveFailureReason(downloadId, reason)
             val done = downloadedCounter.get()
             downloadDao.insertOrUpdate(
                 baseEntity.copy(
@@ -546,6 +514,196 @@ class DownloadManager(
         }
     }
 
+    private suspend fun performParallelDownload(
+        downloadId: String,
+        url: String,
+        targetFile: File,
+        tempFile: File,
+        metaFile: File,
+        baseEntity: DownloadEntity,
+        probedLength: Long,
+        desiredThreads: Int,
+        downloadedCounter: AtomicLong,
+        headers: Map<String, String>
+    ) {
+        val segments = loadOrCreateSegments(metaFile, url, probedLength, desiredThreads, tempFile)
+        val initialDone = segments.sumOf { it.downloaded }
+        downloadedCounter.set(initialDone)
+
+        RandomAccessFile(tempFile, "rw").use { raf ->
+            if (raf.length() != probedLength) raf.setLength(probedLength)
+        }
+
+        val reporterJob = coroutineScope.launchReporter(
+            downloadId = downloadId,
+            baseEntity = baseEntity,
+            totalBytes = probedLength,
+            activeConnections = desiredThreads,
+            downloadedCounter = downloadedCounter,
+            metaFile = metaFile,
+            url = url,
+            segments = segments
+        )
+
+        try {
+            val fileChannel = RandomAccessFile(tempFile, "rw").channel
+            fileChannel.use { channel ->
+                coroutineScope {
+                    segments.filter { !it.isComplete }.map { segment ->
+                        async(Dispatchers.IO) {
+                            downloadSegmentWithRetry(url, segment, channel, downloadedCounter, headers)
+                        }
+                    }.awaitAll()
+                }
+            }
+        } finally {
+            reporterJob.cancel()
+            saveSegmentsMeta(metaFile, url, probedLength, segments)
+        }
+
+        val finalDownloaded = segments.sumOf { it.downloaded }
+        if (finalDownloaded < probedLength || !tempFile.exists()) {
+            throw IllegalStateException("Incomplete parallel download ($finalDownloaded / $probedLength)")
+        }
+        finalizeFile(tempFile, targetFile, metaFile)
+        clearFailureReason(downloadId)
+
+        downloadDao.insertOrUpdate(
+            baseEntity.copy(
+                progress = 1.0f,
+                downloadedBytes = finalDownloaded,
+                totalBytes = probedLength,
+                status = DownloadStatus.COMPLETED.name,
+                localFilePath = targetFile.absolutePath
+            )
+        )
+    }
+
+    /** Returns `true` if the response body turned out to be an `#EXTM3U` HLS playlist. */
+    private suspend fun performSingleStreamDownload(
+        downloadId: String,
+        url: String,
+        targetFile: File,
+        tempFile: File,
+        metaFile: File,
+        baseEntity: DownloadEntity,
+        initialTotalBytes: Long,
+        supportsRanges: Boolean,
+        downloadedCounter: AtomicLong,
+        headers: Map<String, String>
+    ): Boolean {
+        var totalBytes = initialTotalBytes
+        var lastError: Exception? = null
+        var useMinimalHeaders = false
+
+        for (attempt in 1..3) {
+            currentCoroutineContext().ensureActive()
+            val existingBytes = if (tempFile.exists()) tempFile.length() else 0L
+            val canResume = supportsRanges && existingBytes > 0L && (totalBytes <= 0L || existingBytes < totalBytes)
+            downloadedCounter.set(if (canResume) existingBytes else 0L)
+
+            val reqBuilder = applyHeaders(Request.Builder().url(url), headers, minimal = useMinimalHeaders)
+            if (canResume) {
+                reqBuilder.header("Range", "bytes=$existingBytes-")
+            }
+
+            val reporterJob = coroutineScope.launchReporter(
+                downloadId = downloadId,
+                baseEntity = baseEntity,
+                totalBytes = totalBytes,
+                activeConnections = 1,
+                downloadedCounter = downloadedCounter,
+                metaFile = null,
+                url = url,
+                segments = null
+            )
+
+            try {
+                var detectedHls = false
+                client.newCall(reqBuilder.build()).execute().use { response ->
+                    val code = response.code
+                    if (!response.isSuccessful) {
+                        if ((code == 403 || code == 400) && !useMinimalHeaders && headers.isNotEmpty()) {
+                            useMinimalHeaders = true
+                        }
+                        throw IllegalStateException("HTTP $code ${response.message}".trim())
+                    }
+                    val body = response.body ?: throw IllegalStateException("Empty response body")
+
+                    val appending = canResume && code == 206
+                    if (!appending) {
+                        downloadedCounter.set(0L)
+                        val len = body.contentLength()
+                        if (len > 0L) totalBytes = len
+                    } else if (totalBytes <= 0L) {
+                        val bodyLen = body.contentLength()
+                        if (bodyLen > 0L) totalBytes = existingBytes + bodyLen
+                    }
+
+                    val inputStream = body.byteStream()
+                    val buffer = ByteArray(IO_BUFFER_BYTES)
+                    val firstRead = inputStream.read(buffer)
+                    if (firstRead <= 0) throw IllegalStateException("Empty stream body")
+
+                    val prefix = String(buffer, 0, firstRead.coerceAtMost(64), Charsets.UTF_8).trimStart('\uFEFF')
+                    if (!appending && prefix.startsWith("#EXTM3U")) {
+                        detectedHls = true
+                        return@use
+                    }
+
+                    BufferedOutputStream(FileOutputStream(tempFile, appending), IO_BUFFER_BYTES).use { out ->
+                        out.write(buffer, 0, firstRead)
+                        downloadedCounter.addAndGet(firstRead.toLong())
+                        var read: Int
+                        while (inputStream.read(buffer).also { read = it } != -1) {
+                            currentCoroutineContext().ensureActive()
+                            out.write(buffer, 0, read)
+                            downloadedCounter.addAndGet(read.toLong())
+                        }
+                        out.flush()
+                    }
+                }
+                reporterJob.cancel()
+                if (detectedHls) return true
+
+                val finalBytes = downloadedCounter.get()
+                if (finalBytes <= 0L || !tempFile.exists()) {
+                    throw IllegalStateException("Downloaded file is empty")
+                }
+                finalizeFile(tempFile, targetFile, metaFile)
+                clearFailureReason(downloadId)
+                downloadDao.insertOrUpdate(
+                    baseEntity.copy(
+                        progress = 1.0f,
+                        downloadedBytes = finalBytes,
+                        totalBytes = if (totalBytes > 0L) totalBytes else finalBytes,
+                        status = DownloadStatus.COMPLETED.name,
+                        localFilePath = targetFile.absolutePath
+                    )
+                )
+                return false
+            } catch (e: CancellationException) {
+                reporterJob.cancel()
+                throw e
+            } catch (e: Exception) {
+                reporterJob.cancel()
+                lastError = e
+                Log.w(TAG, "[$downloadId] Single-stream attempt $attempt failed: ${e.message}")
+                if (attempt < 3) delay(500L * attempt)
+            }
+        }
+        throw lastError ?: IllegalStateException("Download failed after 3 attempts")
+    }
+
+    private fun finalizeFile(tempFile: File, targetFile: File, metaFile: File) {
+        if (targetFile.exists()) targetFile.delete()
+        if (!tempFile.renameTo(targetFile)) {
+            tempFile.copyTo(targetFile, overwrite = true)
+            tempFile.delete()
+        }
+        runCatching { metaFile.delete() }
+    }
+
     private fun resolveUri(baseUrl: String, relative: String): String {
         val trimmed = relative.trim()
         if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) return trimmed
@@ -558,25 +716,34 @@ class DownloadManager(
     }
 
     private fun fetchText(url: String, headers: Map<String, String>): String {
-        val req = applyHeaders(Request.Builder().url(url), headers).build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} fetching playlist")
-            return resp.body?.string().orEmpty()
+        var lastErr: Exception? = null
+        for (minimal in listOf(false, true)) {
+            try {
+                val req = applyHeaders(Request.Builder().url(url), headers, minimal = minimal).build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} fetching playlist")
+                    return resp.body?.string().orEmpty()
+                }
+            } catch (e: Exception) {
+                lastErr = e
+                if (minimal || headers.isEmpty()) break
+            }
         }
+        throw lastErr ?: IllegalStateException("Failed to fetch playlist")
     }
 
     private fun fetchBytesWithRetry(url: String, headers: Map<String, String>, retries: Int = 3): ByteArray {
         var lastErr: Exception? = null
         repeat(retries) { attempt ->
             try {
-                val req = applyHeaders(Request.Builder().url(url), headers).build()
+                val req = applyHeaders(Request.Builder().url(url), headers, minimal = attempt == retries - 1 && headers.isNotEmpty()).build()
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
                     return resp.body?.bytes() ?: throw IllegalStateException("Empty segment body")
                 }
             } catch (e: Exception) {
                 lastErr = e
-                if (attempt < retries - 1) Thread.sleep(250L * (attempt + 1))
+                if (attempt < retries - 1) Thread.sleep(300L * (attempt + 1))
             }
         }
         throw lastErr ?: IllegalStateException("Failed to fetch segment")
@@ -620,7 +787,7 @@ class DownloadManager(
         val completedSegs = AtomicInteger(0)
 
         var mediaPlaylistUrl = playlistUrl
-        var playlistText = fetchText(playlistUrl, headers)
+        var playlistText = fetchText(playlistUrl, headers).trimStart('\uFEFF')
 
         // If master playlist, pick the highest-bandwidth variant stream
         if (playlistText.contains("#EXT-X-STREAM-INF")) {
@@ -640,7 +807,7 @@ class DownloadManager(
             }
             if (bestVariant != null) {
                 mediaPlaylistUrl = bestVariant
-                playlistText = fetchText(bestVariant, headers)
+                playlistText = fetchText(bestVariant, headers).trimStart('\uFEFF')
             }
         }
 
@@ -703,7 +870,6 @@ class DownloadManager(
                 downloadedBytes.addAndGet(initBytes.size.toLong())
             }
 
-            // Download segments in parallel batches and write strictly in playback order
             val batchSize = threadCount.coerceIn(1, 4)
             var idx = 0
             while (idx < totalSegs) {
@@ -771,11 +937,8 @@ class DownloadManager(
         if (finalBytes <= 0L || !tempFile.exists()) {
             throw IllegalStateException("HLS offline file is empty")
         }
-        if (targetFile.exists()) targetFile.delete()
-        if (!tempFile.renameTo(targetFile)) {
-            tempFile.copyTo(targetFile, overwrite = true)
-            tempFile.delete()
-        }
+        finalizeFile(tempFile, targetFile, getMetaFile(downloadId))
+        clearFailureReason(downloadId)
         downloadDao.insertOrUpdate(
             baseEntity.copy(
                 progress = 1.0f,
@@ -785,6 +948,30 @@ class DownloadManager(
                 localFilePath = targetFile.absolutePath
             )
         )
+    }
+
+    private suspend fun downloadSegmentWithRetry(
+        url: String,
+        segment: DownloadSegment,
+        channel: java.nio.channels.FileChannel,
+        downloadedCounter: AtomicLong,
+        headers: Map<String, String>
+    ) {
+        var lastErr: Exception? = null
+        repeat(3) { attempt ->
+            currentCoroutineContext().ensureActive()
+            try {
+                downloadSegment(url, segment, channel, downloadedCounter, headers)
+                if (segment.isComplete) return
+                throw IllegalStateException("Segment ${segment.index} ended early at ${segment.current}/${segment.end}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastErr = e
+                if (attempt < 2) delay(350L * (attempt + 1))
+            }
+        }
+        throw lastErr ?: IllegalStateException("Segment ${segment.index} failed")
     }
 
     private suspend fun downloadSegment(
@@ -983,6 +1170,7 @@ class DownloadManager(
     fun cancelOrDeleteDownload(downloadId: String) {
         activeJobs[downloadId]?.cancel()
         _liveMetrics.update { it - downloadId }
+        clearFailureReason(downloadId)
         coroutineScope.launch {
             val entity = downloadDao.getDownloadById(downloadId)
             if (entity?.localFilePath != null) {
@@ -992,6 +1180,7 @@ class DownloadManager(
             getTempFile(downloadId).delete()
             getMetaFile(downloadId).delete()
             getHeadersFile(downloadId).delete()
+            getErrorFile(downloadId).delete()
             downloadDao.deleteDownload(downloadId)
         }
     }
@@ -1006,7 +1195,10 @@ class DownloadManager(
         val dir = getDownloadsDir()
         var usedBytes = 0L
         dir.listFiles()?.forEach { file ->
-            if (!file.name.endsWith(".meta") && !file.name.endsWith(".headers.json")) {
+            if (!file.name.endsWith(".meta") &&
+                !file.name.endsWith(".headers.json") &&
+                !file.name.endsWith(".err")
+            ) {
                 usedBytes += file.length()
             }
         }

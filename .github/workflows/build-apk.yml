@@ -49,42 +49,34 @@ jobs:
       - name: Build Debug APK
         run: |
           gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
-          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v4.3.0-Final-Offline-Repos-VLC.apk
-          ls -lh StreamX-v4.3.0-Final-Offline-Repos-VLC.apk
+          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v4.3.1-DownloadFix.apk
+          ls -lh StreamX-v4.3.1-DownloadFix.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v4.3.0-Final-Offline-Repos-VLC-apk
-          path: StreamX-v4.3.0-Final-Offline-Repos-VLC.apk
+          name: StreamX-v4.3.1-DownloadFix-apk
+          path: StreamX-v4.3.1-DownloadFix.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v4.3.0-final-offline-repos"
-          SIZE=$(du -h StreamX-v4.3.0-Final-Offline-Repos-VLC.apk | cut -f1)
+          TAG="v4.3.1-download-fix"
+          SIZE=$(du -h StreamX-v4.3.1-DownloadFix.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v4.3.0-Final-Offline-Repos-VLC.apk --clobber
+            gh release upload "$TAG" StreamX-v4.3.1-DownloadFix.apk --clobber
           else
-            gh release create "$TAG" StreamX-v4.3.0-Final-Offline-Repos-VLC.apk \
+            gh release create "$TAG" StreamX-v4.3.1-DownloadFix.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v4.3.0 — Final Release (VLC Fix, Manual Repo Picker & Offline Downloads)" \
-              --notes "### What's Fixed & Added
-          - **Fixed \"VLC engine unavailable\" error:**
-            - Replaced invalid global LibVLC flags (\`--framedrop\`, \`--http-reconnect\`, \`--clock-synchro=0\`, \`--avcodec-hw=any\`) with verified LibVLC 3.6.5 options (\`--drop-late-frames\`, \`--skip-frames\`, caching) + automatic zero-option fallback (\`LibVLC(appCtx)\` → \`LibVLC(context)\`) and official \`media.setHWDecoderEnabled(true, false)\`
-            - Surfaces the exact exception name & message if a device ever fails to initialize LibVLC
-          - **Fixed failing Repositories & disabled Auto-Downloading all extensions:**
-            - \`autoInstallExtensions\` now defaults to **OFF** (\`auto_install_extensions_v2\`) even when upgrading from older builds
-            - **Save Repo Only** saves the repository catalog so you can **search & install only the extensions you want** (and **Browse Extensions** on any saved repo anytime)
-            - Upgraded \`CloudStreamRepoParser\` to handle \`cloudstreamrepo://\`, GitHub/GitLab/Codeberg web URLs, UTF-8 BOM, relative \`pluginLists\`, object/array payloads, and keep trying candidate URLs if one returns HTML 200
-            - Hardened \`Cs3PluginManager\` with a \`Mutex\`, isolated per-plugin \`dex-opt\` folders, atomic \`.tmp\` downloads, and ZIP integrity checks so corrupt/truncated plugins auto-recover
-          - **Complete Offline Movie Download Feature:**
-            - Added prominent **Download** button on movie/show **Details** (with live \`%\` / \`Offline\` status), per-episode Download buttons, a one-tap **Download** pill inside the **Player**, and a quick-access **Downloads** button right in the **Home** header
-            - Added a live **Download Quality Picker** sheet (\`4K / 1080p / 720p / 480p\`, \`MKV / MP4 / HLS\`) that forwards full HTTP headers (\`Referer\`, \`Origin\`, \`User-Agent\`, \`Cookie\`) and persists them across pause/resume/retry
-            - Added a full **HLS (\`.m3u8\`) offline downloader** supporting master playlists, \`#EXT-X-MAP\`, AES-128 \`#EXT-X-KEY\` decryption, parallel segment batches, and single-file \`.ts\` output for reliable offline playback in both ExoPlayer & LibVLC
-            - **Downloads** screen now displays **Failed** downloads with a one-tap **Retry** button, verifies local files before playing, and plays movies offline with zero internet required
+              --title "StreamX v4.3.1 — Download Fix (ENAMETOOLONG, HTTP/1.1 & Auto-Fallback)" \
+              --notes "### Fixed in v4.3.1
+          - **Fixed \`ENAMETOOLONG\` (File name too long) download crash:** CloudStream \`.cs3\` movie/episode IDs are often full URLs (200–400 chars), causing Android's 255-byte filename limit to fail downloads instantly. Download files now use a fixed 19-char SHA-256 ID (\`dl_<16-hex>\`).
+          - **Switched \`downloadClient\` to HTTP/1.1** with 20s/90s timeouts to stop CDN \`HTTP/2 RST_STREAM\` drops.
+          - **Automatic resilient fallback:** Parallel Range segments now retry 3x and automatically fall back to single-stream download (3x retry + header fallback) if any host throttles or rejects parallel connections.
+          - **Header sanitization & exact error readout:** Safely sanitizes custom headers and displays the exact failure reason right on any **Failed** download card in **Downloads**.
+          - Includes all v4.3.0 features (LibVLC fix, manual repo extension picker, HLS \`.m3u8\` offline downloader, offline-only playback).
           - APK Size: \`$SIZE\`"
           fi

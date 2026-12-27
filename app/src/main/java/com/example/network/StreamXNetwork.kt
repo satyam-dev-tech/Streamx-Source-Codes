@@ -134,12 +134,15 @@ object StreamXNetwork {
                 .also { _providerClient = it }
         }
 
-    /** High-throughput client tuned for multi-segment parallel media downloads. */
+    /** High-throughput client tuned for resilient media downloads (HTTP/1.1 avoids CDN RST_STREAM drops). */
     val downloadClient: OkHttpClient
         get() = _downloadClient ?: synchronized(this) {
-            _downloadClient ?: baseBuilder(downloadDispatcher)
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(45, TimeUnit.SECONDS)
+            _downloadClient ?: baseBuilder(
+                dispatcher = downloadDispatcher,
+                protocols = listOf(Protocol.HTTP_1_1)
+            )
+                .connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(90, TimeUnit.SECONDS)
                 .writeTimeout(30, TimeUnit.SECONDS)
                 .build()
                 .also { _downloadClient = it }

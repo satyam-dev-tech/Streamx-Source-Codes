@@ -80,6 +80,7 @@ fun DownloadsScreen(
     val app = StreamXApp.instance
     val downloads by app.downloadManager.allDownloads.collectAsState(initial = emptyList())
     val liveMetrics by app.downloadManager.liveMetrics.collectAsState(initial = emptyMap())
+    val failureReasons by app.downloadManager.failureReasons.collectAsState(initial = emptyMap())
     val storageStats = remember(downloads) { app.downloadManager.getStorageStats() }
 
     val activeDownloads = downloads.filter {
@@ -224,6 +225,7 @@ fun DownloadsScreen(
                     ActiveDownloadCard(
                         item = item,
                         metrics = null,
+                        errorReason = failureReasons[item.id],
                         onPause = { app.downloadManager.pauseDownload(item.id) },
                         onResume = { app.downloadManager.resumeDownload(item) },
                         onCancel = { app.downloadManager.cancelOrDeleteDownload(item.id) }
@@ -326,6 +328,7 @@ fun DownloadsScreen(
 fun ActiveDownloadCard(
     item: DownloadInfo,
     metrics: DownloadMetrics? = null,
+    errorReason: String? = null,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit
@@ -469,6 +472,17 @@ fun ActiveDownloadCard(
                     text = "${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)}",
                     color = StreamXTextMuted,
                     fontSize = 11.5.sp
+                )
+            }
+
+            if (item.status == DownloadStatus.FAILED && !errorReason.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = errorReason,
+                    color = StreamXRed.copy(alpha = 0.92f),
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
