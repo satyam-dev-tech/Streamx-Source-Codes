@@ -29,7 +29,7 @@ class StreamXPreferences(private val context: Context) {
         val KEY_PREFERRED_QUALITY = stringPreferencesKey("preferred_quality")
         val KEY_CELLULAR_DOWNLOADS = booleanPreferencesKey("cellular_downloads")
         val KEY_RESIZE_MODE = stringPreferencesKey("resize_mode")
-        val KEY_AUTO_INSTALL_EXTENSIONS = booleanPreferencesKey("auto_install_extensions")
+        val KEY_AUTO_INSTALL_EXTENSIONS = booleanPreferencesKey("auto_install_extensions_v2")
         val KEY_AUDIO_PREFERENCE = stringPreferencesKey("audio_preference")
         val KEY_DOWNLOAD_THREADS = intPreferencesKey("download_threads")
         val KEY_HIGH_REFRESH_RATE = booleanPreferencesKey("high_refresh_rate")
@@ -43,7 +43,7 @@ class StreamXPreferences(private val context: Context) {
     val cellularDownloads: Flow<Boolean> = context.dataStore.data.map { it[KEY_CELLULAR_DOWNLOADS] ?: false }
     val resizeMode: Flow<String> = context.dataStore.data.map { it[KEY_RESIZE_MODE] ?: "FIT" }
     val autoInstallExtensions: Flow<Boolean> =
-        context.dataStore.data.map { it[KEY_AUTO_INSTALL_EXTENSIONS] ?: true }
+        context.dataStore.data.map { it[KEY_AUTO_INSTALL_EXTENSIONS] ?: false }
     val audioPreference: Flow<String> =
         context.dataStore.data.map { it[KEY_AUDIO_PREFERENCE] ?: AudioPreference.AUTOMATIC.name }
     val downloadThreads: Flow<Int> =

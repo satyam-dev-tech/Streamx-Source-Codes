@@ -87,7 +87,9 @@ fun DownloadsScreen(
             it.status == DownloadStatus.QUEUED ||
             it.status == DownloadStatus.PAUSED
     }
+    val failedDownloads = downloads.filter { it.status == DownloadStatus.FAILED }
     val completedDownloads = downloads.filter { it.status == DownloadStatus.COMPLETED }
+    val context = LocalContext.current
 
     Column(
         modifier = Modifier
@@ -114,7 +116,8 @@ fun DownloadsScreen(
                     letterSpacing = (-0.3).sp
                 )
                 Text(
-                    text = "${completedDownloads.size} offline · ${activeDownloads.size} active",
+                    text = "${completedDownloads.size} offline · ${activeDownloads.size} active" +
+                        if (failedDownloads.isNotEmpty()) " · ${failedDownloads.size} failed" else "",
                     color = StreamXTextSecondary,
                     fontSize = 12.sp
                 )
@@ -212,6 +215,22 @@ fun DownloadsScreen(
                 }
             }
 
+            if (failedDownloads.isNotEmpty()) {
+                item {
+                    IosSectionLabel("Failed (${failedDownloads.size})", modifier = Modifier.padding(start = 4.dp))
+                }
+
+                items(failedDownloads, key = { it.id }) { item ->
+                    ActiveDownloadCard(
+                        item = item,
+                        metrics = null,
+                        onPause = { app.downloadManager.pauseDownload(item.id) },
+                        onResume = { app.downloadManager.resumeDownload(item) },
+                        onCancel = { app.downloadManager.cancelOrDeleteDownload(item.id) }
+                    )
+                }
+            }
+
             item {
                 IosSectionLabel("Downloaded (${completedDownloads.size})", modifier = Modifier.padding(start = 4.dp))
             }
@@ -240,7 +259,7 @@ fun DownloadsScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Tap the download button on any episode to watch offline.",
+                                text = "Tap Download on any movie, episode, or inside the player to watch offline.",
                                 color = StreamXTextSecondary,
                                 fontSize = 13.sp
                             )
@@ -252,21 +271,32 @@ fun DownloadsScreen(
                     CompletedDownloadCard(
                         item = item,
                         onPlayOffline = {
+                            val localPath = item.localFilePath
+                            val localFile = localPath?.let { java.io.File(it) }
+                            if (localFile == null || !localFile.exists() || localFile.length() == 0L) {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Offline file missing — tap Retry or re-download",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                                return@CompletedDownloadCard
+                            }
                             val offlineEpisode = Episode(
                                 id = item.episodeId,
                                 mediaId = item.mediaId,
                                 seasonNumber = 1,
                                 episodeNumber = 1,
                                 title = item.subTitle,
-                                overview = "Played from the local download",
+                                overview = "Played offline from device storage",
                                 durationMinutes = 0,
                                 thumbnailUrl = item.posterUrl,
                                 streamSources = listOf(
                                     StreamSource(
-                                        id = "local_src",
-                                        name = "Local download",
-                                        quality = "Downloaded file",
-                                        url = item.localFilePath ?: item.streamUrl
+                                        id = "local_${item.id}",
+                                        name = "Offline download",
+                                        quality = "Offline",
+                                        url = localFile.absolutePath,
+                                        format = localFile.extension.uppercase().ifBlank { "MP4" }
                                     )
                                 )
                             )
@@ -427,7 +457,11 @@ fun ActiveDownloadCard(
                 }
                 Text(
                     text = statusLabel,
-                    color = if (item.status == DownloadStatus.DOWNLOADING) IosBlue else StreamXTextSecondary,
+                    color = when (item.status) {
+                        DownloadStatus.DOWNLOADING -> IosBlue
+                        DownloadStatus.FAILED -> StreamXRed
+                        else -> StreamXTextSecondary
+                    },
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium
                 )
@@ -448,6 +482,7 @@ fun CompletedDownloadCard(
     onDelete: () -> Unit
 ) {
     Surface(
+        onClick = onPlayOffline,
         color = StreamXSurface,
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(0.5.dp, Color(0x20FFFFFF)),

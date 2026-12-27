@@ -257,32 +257,60 @@ class ExtensionRepositoryManager(
 
     private suspend fun downloadCs3File(url: String, file: File): Boolean = withContext(Dispatchers.IO) {
         if (file.exists() && file.length() > 0L) {
-            Log.d("ExtensionRepositoryManager", "CS3 plugin file already present at ${file.absolutePath}")
-            return@withContext true
+            val valid = try {
+                java.util.zip.ZipFile(file).use { it.size() > 0 }
+            } catch (_: Throwable) {
+                false
+            }
+            if (valid) {
+                Log.d("ExtensionRepositoryManager", "CS3 plugin file already present at ${file.absolutePath}")
+                return@withContext true
+            }
+            Log.w("ExtensionRepositoryManager", "Cached CS3 file corrupt, re-downloading: ${file.name}")
+            runCatching { file.delete() }
         }
-        if (url.isBlank()) return@withContext false
+        val normalized = parser.resolveCandidateUrls(url).firstOrNull() ?: url.trim()
+        if (normalized.isBlank()) return@withContext false
+        val tempFile = File(file.parentFile, "${file.name}.tmp")
         try {
-            Log.d("ExtensionRepositoryManager", "Downloading CS3 plugin from $url")
+            Log.d("ExtensionRepositoryManager", "Downloading CS3 plugin from $normalized")
             val request = Request.Builder()
-                .url(url)
+                .url(normalized)
                 .header("User-Agent", ProviderHttp.USER_AGENT)
+                .header("Accept", "*/*")
                 .build()
             ProviderHttp.client.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    response.body?.byteStream()?.use { input ->
-                        java.io.BufferedOutputStream(file.outputStream(), 65536).use { output ->
-                            input.copyTo(output, bufferSize = 65536)
-                        }
-                    }
-                    Log.d("ExtensionRepositoryManager", "Successfully downloaded CS3 plugin (${file.length()} bytes)")
-                    true
-                } else {
+                if (!response.isSuccessful) {
                     Log.e("ExtensionRepositoryManager", "CS3 plugin download failed with HTTP ${response.code}")
+                    return@withContext false
+                }
+                val body = response.body ?: return@withContext false
+                body.byteStream().use { input ->
+                    java.io.BufferedOutputStream(tempFile.outputStream(), 65536).use { output ->
+                        input.copyTo(output, bufferSize = 65536)
+                    }
+                }
+                val valid = try {
+                    java.util.zip.ZipFile(tempFile).use { it.size() > 0 }
+                } catch (_: Throwable) {
                     false
                 }
+                if (!valid) {
+                    Log.e("ExtensionRepositoryManager", "Downloaded CS3 file is not a valid archive from $normalized")
+                    runCatching { tempFile.delete() }
+                    return@withContext false
+                }
+                if (file.exists()) runCatching { file.delete() }
+                if (!tempFile.renameTo(file)) {
+                    tempFile.copyTo(file, overwrite = true)
+                    runCatching { tempFile.delete() }
+                }
+                Log.d("ExtensionRepositoryManager", "Successfully downloaded CS3 plugin (${file.length()} bytes)")
+                true
             }
         } catch (e: Exception) {
-            Log.e("ExtensionRepositoryManager", "Exception downloading CS3 plugin from $url: ${e.message}", e)
+            runCatching { tempFile.delete() }
+            Log.e("ExtensionRepositoryManager", "Exception downloading CS3 plugin from $normalized: ${e.message}", e)
             false
         }
     }
@@ -313,6 +341,45 @@ class ExtensionRepositoryManager(
 
     // ---------------------------------------------------------------- repository management
 
+    private fun serializePluginsJson(plugins: List<CloudStreamPluginManifest>): String {
+        val arr = org.json.JSONArray()
+        plugins.forEach { p ->
+            runCatching { arr.put(JSONObject(p.rawJson)) }
+        }
+        return arr.toString()
+    }
+
+    suspend fun getPluginsForSavedRepo(repoId: String): List<CloudStreamPluginManifest> = withContext(Dispatchers.IO) {
+        val repo = extensionDao.getRepoById(repoId) ?: return@withContext emptyList()
+        val stored = repo.manifestJson
+        if (!stored.isNullOrBlank()) {
+            try {
+                val arr = org.json.JSONArray(stored)
+                val list = mutableListOf<CloudStreamPluginManifest>()
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { list.add(parser.parsePluginObject(it, repoId, repo.url)) }
+                }
+                if (list.isNotEmpty()) return@withContext list
+            } catch (_: Exception) {
+            }
+        }
+        // Fallback: fetch fresh manifest if not yet cached
+        if (repo.url.isNotBlank()) {
+            val res = parser.fetchAndValidateRepository(repo.url)
+            if (res is RepoValidationResult.Success) {
+                extensionDao.insertRepo(
+                    repo.copy(
+                        pluginCount = res.detectedPlugins.size,
+                        manifestJson = serializePluginsJson(res.detectedPlugins),
+                        lastChecked = System.currentTimeMillis()
+                    )
+                )
+                return@withContext res.detectedPlugins
+            }
+        }
+        emptyList()
+    }
+
     suspend fun validateRepositoryUrl(url: String): RepoValidationResult = withContext(Dispatchers.IO) {
         if (url.isBlank()) {
             _lastValidationResult.value = RepoValidationResult.Idle
@@ -326,6 +393,37 @@ class ExtensionRepositoryManager(
 
     fun resetValidation() {
         _lastValidationResult.value = RepoValidationResult.Idle
+    }
+
+    /**
+     * Saves the repository and its extension catalog WITHOUT auto-downloading every extension.
+     * Users pick only the extensions they want from the repo list.
+     */
+    suspend fun addRepositoryOnly(
+        manifest: CloudStreamRepoManifest,
+        plugins: List<CloudStreamPluginManifest>
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val repoId = "repo_" + Math.abs(manifest.url.hashCode())
+            extensionDao.insertRepo(
+                RepoEntity(
+                    id = repoId,
+                    name = manifest.name,
+                    url = manifest.url,
+                    description = manifest.description,
+                    isEnabled = true,
+                    isOfficial = false,
+                    pluginCount = plugins.size,
+                    version = manifest.manifestVersion.toString(),
+                    lastChecked = System.currentTimeMillis(),
+                    manifestJson = serializePluginsJson(plugins)
+                )
+            )
+            loadPluginsAndRepos()
+            Result.success("Added '${manifest.name}' (${plugins.size} extensions ready — tap any extension to install)")
+        } catch (e: Exception) {
+            Result.failure(Exception(e.message ?: "Failed to save repository", e))
+        }
     }
 
     suspend fun installRepositoryWithPlugins(
@@ -345,7 +443,8 @@ class ExtensionRepositoryManager(
                     isOfficial = false,
                     pluginCount = plugins.size,
                     version = manifest.manifestVersion.toString(),
-                    lastChecked = System.currentTimeMillis()
+                    lastChecked = System.currentTimeMillis(),
+                    manifestJson = serializePluginsJson(plugins)
                 )
             )
 
@@ -360,8 +459,8 @@ class ExtensionRepositoryManager(
 
             val skipped = plugins.size - executable.size
             val summary = buildString {
-                append("Installed ${targets.size} extension(s); $registered registered as search provider(s)")
-                if (skipped > 0) append(", $skipped not executable (compiled CloudStream plugins)")
+                append("Installed ${targets.size} extension(s); $registered active")
+                if (skipped > 0) append(", $skipped skipped")
                 append(".")
             }
             Result.success(summary)
@@ -416,7 +515,8 @@ class ExtensionRepositoryManager(
                         description = validation.repoManifest.description,
                         pluginCount = validation.detectedPlugins.size,
                         version = validation.repoManifest.manifestVersion.toString(),
-                        lastChecked = System.currentTimeMillis()
+                        lastChecked = System.currentTimeMillis(),
+                        manifestJson = serializePluginsJson(validation.detectedPlugins)
                     )
                 )
 
@@ -442,14 +542,13 @@ class ExtensionRepositoryManager(
                     }
                 }
 
-                restoreInstalledProviders()
                 loadPluginsAndRepos()
                 val registered = validation.detectedPlugins.count {
                     statusOf(it.internalName)?.state == ProviderState.REGISTERED
                 }
                 Result.success(
-                    "Refreshed '${repo.name}': ${validation.detectedPlugins.size} extension(s), " +
-                        "$registered registered, $updated updated."
+                    "Refreshed '${repo.name}': ${validation.detectedPlugins.size} available, " +
+                        "$registered active, $updated updated."
                 )
             }
 

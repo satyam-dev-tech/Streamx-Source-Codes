@@ -38,29 +38,38 @@ class CloudStreamRepoParser(
         var url = rawUrl.trim()
         if (url.isEmpty()) return emptyList()
 
-        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
+        // Support CloudStream deep-link scheme
+        if (url.startsWith("cloudstreamrepo://", ignoreCase = true)) {
+            url = "https://" + url.substringAfter("://").trimStart('/')
+        } else if (url.startsWith("//")) {
+            url = "https:$url"
+        } else if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
             url = "https://$url"
         }
 
+        // Strip common query params on GitHub web links (e.g. ?raw=1, ?plain=1)
+        val urlNoQuery = url.substringBefore('?').substringBefore('#')
         val candidates = mutableListOf<String>()
 
-        // 1. Raw GitHub URLs: used exactly as given.
-        if (url.contains("raw.githubusercontent.com", ignoreCase = true)) {
+        // 1. Raw GitHub URLs / jsDelivr / direct raw hosts
+        if (urlNoQuery.contains("raw.githubusercontent.com", ignoreCase = true) ||
+            urlNoQuery.contains("cdn.jsdelivr.net", ignoreCase = true)
+        ) {
             candidates.add(url)
-            if (!url.endsWith(".json", ignoreCase = true)) {
-                val clean = url.trimEnd('/')
+            if (!urlNoQuery.endsWith(".json", ignoreCase = true)) {
+                val clean = urlNoQuery.trimEnd('/')
                 candidates.add("$clean/repo.json")
                 candidates.add("$clean/plugins.json")
             }
             return candidates.distinct()
         }
 
-        // 2. GitHub web URLs.
-        if (url.contains("github.com", ignoreCase = true)) {
-            val blobOrRaw = Regex("""^https?://github\.com/([^/]+)/([^/]+)/(?:blob|raw)/(.+)$""").find(url)
+        // 2. GitHub web URLs
+        if (urlNoQuery.contains("github.com", ignoreCase = true)) {
+            val blobOrRaw = Regex("""^https?://(?:www\.)?github\.com/([^/]+)/([^/]+)/(?:blob|raw)/(.+)$""").find(urlNoQuery)
             if (blobOrRaw != null) {
                 val owner = blobOrRaw.groupValues[1]
-                val repo = blobOrRaw.groupValues[2]
+                val repo = blobOrRaw.groupValues[2].removeSuffix(".git")
                 val path = blobOrRaw.groupValues[3]
                 if (path.startsWith("refs/heads/")) {
                     candidates.add("https://raw.githubusercontent.com/$owner/$repo/$path")
@@ -71,36 +80,59 @@ class CloudStreamRepoParser(
                 return candidates.distinct()
             }
 
-            val tree = Regex("""^https?://github\.com/([^/]+)/([^/]+)/tree/(.+)$""").find(url)
+            val tree = Regex("""^https?://(?:www\.)?github\.com/([^/]+)/([^/]+)/tree/(.+)$""").find(urlNoQuery)
             if (tree != null) {
                 val owner = tree.groupValues[1]
-                val repo = tree.groupValues[2]
-                val branch = tree.groupValues[3].trimEnd('/')
-                val shortBranch = branch.removePrefix("refs/heads/")
-                candidates.add("https://raw.githubusercontent.com/$owner/$repo/refs/heads/$shortBranch/repo.json")
-                candidates.add("https://raw.githubusercontent.com/$owner/$repo/$shortBranch/repo.json")
-                candidates.add("https://raw.githubusercontent.com/$owner/$repo/refs/heads/$shortBranch/plugins.json")
-                candidates.add("https://raw.githubusercontent.com/$owner/$repo/$shortBranch/plugins.json")
+                val repo = tree.groupValues[2].removeSuffix(".git")
+                val branch = tree.groupValues[3].trimEnd('/').removePrefix("refs/heads/")
+                for (file in listOf("repo.json", "plugins.json")) {
+                    candidates.add("https://raw.githubusercontent.com/$owner/$repo/refs/heads/$branch/$file")
+                    candidates.add("https://raw.githubusercontent.com/$owner/$repo/$branch/$file")
+                }
                 return candidates.distinct()
             }
 
-            val bareRepo = Regex("""^https?://github\.com/([^/]+)/([^/]+)/?$""").find(url)
+            val bareRepo = Regex("""^https?://(?:www\.)?github\.com/([^/]+)/([^/]+)/?$""").find(urlNoQuery)
             if (bareRepo != null) {
                 val owner = bareRepo.groupValues[1]
-                val repo = bareRepo.groupValues[2]
-                // CloudStream build branches first, then the common default branches.
+                val repo = bareRepo.groupValues[2].removeSuffix(".git")
                 for (branch in listOf("builds", "main", "master")) {
-                    candidates.add("https://raw.githubusercontent.com/$owner/$repo/refs/heads/$branch/repo.json")
-                    candidates.add("https://raw.githubusercontent.com/$owner/$repo/$branch/repo.json")
+                    for (file in listOf("repo.json", "plugins.json")) {
+                        candidates.add("https://raw.githubusercontent.com/$owner/$repo/refs/heads/$branch/$file")
+                        candidates.add("https://raw.githubusercontent.com/$owner/$repo/$branch/$file")
+                    }
                 }
                 return candidates.distinct()
             }
         }
 
-        // 3. Direct JSON or generic URLs.
+        // 3. GitLab web URLs (/-/blob/ -> /-/raw/)
+        if (urlNoQuery.contains("gitlab.com", ignoreCase = true)) {
+            if (urlNoQuery.contains("/-/blob/")) {
+                candidates.add(urlNoQuery.replace("/-/blob/", "/-/raw/"))
+                return candidates.distinct()
+            }
+            if (!urlNoQuery.endsWith(".json", ignoreCase = true)) {
+                val clean = urlNoQuery.trimEnd('/').removeSuffix(".git")
+                for (branch in listOf("builds", "main", "master")) {
+                    candidates.add("$clean/-/raw/$branch/repo.json")
+                    candidates.add("$clean/-/raw/$branch/plugins.json")
+                }
+            }
+        }
+
+        // 4. Codeberg web URLs (/src/ -> /raw/)
+        if (urlNoQuery.contains("codeberg.org", ignoreCase = true)) {
+            if (urlNoQuery.contains("/src/")) {
+                candidates.add(urlNoQuery.replace("/src/", "/raw/"))
+                return candidates.distinct()
+            }
+        }
+
+        // 5. Direct JSON or generic URLs
         candidates.add(url)
-        if (!url.endsWith(".json", ignoreCase = true)) {
-            val clean = url.trimEnd('/')
+        if (!urlNoQuery.endsWith(".json", ignoreCase = true)) {
+            val clean = urlNoQuery.trimEnd('/')
             candidates.add("$clean/repo.json")
             candidates.add("$clean/plugins.json")
         }
@@ -111,19 +143,39 @@ class CloudStreamRepoParser(
 
     fun isValidUrl(url: String): Boolean {
         val trimmed = url.trim()
-        return trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)
+        return trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("cloudstreamrepo://", ignoreCase = true)
+    }
+
+    private fun stripBom(text: String): String =
+        text.trimStart('\uFEFF', ' ', '\n', '\r', '\t').trimEnd()
+
+    private fun resolveRelativeUrl(baseUrl: String, maybeRelative: String): String {
+        val trimmed = maybeRelative.trim()
+        if (trimmed.isBlank()) return ""
+        if (trimmed.startsWith("//")) return "https:$trimmed"
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            return resolveCandidateUrls(trimmed).firstOrNull() ?: trimmed
+        }
+        return try {
+            java.net.URI(baseUrl).resolve(trimmed).toString()
+        } catch (_: Exception) {
+            trimmed
+        }
     }
 
     suspend fun fetchAndValidateRepository(rawUrl: String): RepoValidationResult = withContext(Dispatchers.IO) {
         val candidateUrls = resolveCandidateUrls(rawUrl)
         if (candidateUrls.isEmpty()) {
             return@withContext RepoValidationResult.Error(
-                message = "Invalid URL format. Enter an http(s) URL to a repository manifest."
+                message = "Invalid URL format. Enter an http(s) or cloudstreamrepo:// URL."
             )
         }
 
         var lastHttpCode: Int? = null
         var lastHttpMessage: String? = null
+        var lastParseError: RepoValidationResult.Error? = null
         var lastUrl = candidateUrls.first()
         val attempted = mutableListOf<String>()
         var networkError: String? = null
@@ -137,6 +189,7 @@ class CloudStreamRepoParser(
                     .url(candidate)
                     .header("User-Agent", ProviderHttp.USER_AGENT)
                     .header("Accept", "application/json, text/plain, */*")
+                    .header("Cache-Control", "no-cache")
                     .build()
 
                 client.newCall(request).execute().use { response ->
@@ -145,7 +198,13 @@ class CloudStreamRepoParser(
                     if (response.isSuccessful) {
                         val body = response.body?.string()
                         if (!body.isNullOrBlank()) {
-                            return@withContext parseManifestPayload(body, candidate)
+                            val parsed = parseManifestPayload(body, response.request.url.toString())
+                            if (parsed is RepoValidationResult.Success) {
+                                return@withContext parsed
+                            } else if (parsed is RepoValidationResult.Error) {
+                                // Keep trying remaining candidate URLs (e.g. HTML 200 or wrong branch)
+                                lastParseError = parsed
+                            }
                         }
                     }
                 }
@@ -153,12 +212,24 @@ class CloudStreamRepoParser(
                 timeoutError = "Timed out requesting $candidate"
             } catch (e: IOException) {
                 networkError = e.message ?: "Network error contacting $candidate"
+            } catch (e: IllegalArgumentException) {
+                networkError = e.message ?: "Invalid URL: $candidate"
             }
         }
 
+        lastParseError?.let { parseErr ->
+            return@withContext parseErr.copy(
+                detailedError = buildString {
+                    parseErr.detailedError?.let { append(it).append('\n') }
+                    append("Attempted ${attempted.size} endpoint(s):\n")
+                    append(attempted.joinToString("\n"))
+                }
+            )
+        }
+
         val message = when {
-            timeoutError != null -> "Network timeout: ${timeoutError}"
-            lastHttpCode != null -> "HTTP ${lastHttpCode}${
+            timeoutError != null -> "Network timeout: $timeoutError"
+            lastHttpCode != null -> "HTTP $lastHttpCode${
                 if (!lastHttpMessage.isNullOrBlank()) " ($lastHttpMessage)" else ""
             }: repository manifest not found at $lastUrl"
             else -> "Network error: unable to reach repository host. ${networkError ?: ""}".trim()
@@ -173,7 +244,7 @@ class CloudStreamRepoParser(
 
     suspend fun parseManifestPayload(jsonString: String, sourceUrl: String): RepoValidationResult =
         withContext(Dispatchers.IO) {
-            val trimmed = jsonString.trim()
+            val trimmed = stripBom(jsonString)
             val repoId = "repo_" + Math.abs(sourceUrl.hashCode())
 
             try {
@@ -187,7 +258,9 @@ class CloudStreamRepoParser(
                         val plugins = mutableListOf<CloudStreamPluginManifest>()
                         json.optJSONArray("plugins")?.let { array ->
                             for (i in 0 until array.length()) {
-                                array.optJSONObject(i)?.let { plugins.add(parsePluginObject(it, repoId)) }
+                                array.optJSONObject(i)?.let {
+                                    plugins.add(parsePluginObject(it, repoId, sourceUrl))
+                                }
                             }
                         }
 
@@ -195,18 +268,20 @@ class CloudStreamRepoParser(
                         val listErrors = mutableListOf<String>()
                         json.optJSONArray("pluginLists")?.let { array ->
                             for (i in 0 until array.length()) {
-                                val listUrl = array.optString(i)
-                                if (listUrl.isBlank()) continue
-                                pluginLists.add(listUrl)
+                                val rawListUrl = array.optString(i)
+                                if (rawListUrl.isBlank()) continue
+                                val resolvedListUrl = resolveRelativeUrl(sourceUrl, rawListUrl)
+                                pluginLists.add(resolvedListUrl)
                                 try {
-                                    plugins.addAll(fetchPluginList(listUrl, repoId))
+                                    plugins.addAll(fetchPluginList(resolvedListUrl, repoId))
                                 } catch (e: Exception) {
-                                    listErrors.add("$listUrl → ${e.message}")
+                                    listErrors.add("$resolvedListUrl → ${e.message}")
                                 }
                             }
                         }
 
-                        if (plugins.isEmpty()) {
+                        val uniquePlugins = plugins.distinctBy { it.internalName }
+                        if (uniquePlugins.isEmpty()) {
                             return@withContext RepoValidationResult.Error(
                                 message = "Repository is reachable but declares no extensions" +
                                     if (listErrors.isEmpty()) " (no 'plugins' array and no 'pluginLists')."
@@ -223,9 +298,9 @@ class CloudStreamRepoParser(
                                 manifestVersion = manifestVersion,
                                 url = sourceUrl,
                                 pluginLists = pluginLists,
-                                plugins = plugins
+                                plugins = uniquePlugins
                             ),
-                            plugins
+                            uniquePlugins
                         )
                     }
 
@@ -233,9 +308,12 @@ class CloudStreamRepoParser(
                         val array = JSONArray(trimmed)
                         val plugins = mutableListOf<CloudStreamPluginManifest>()
                         for (i in 0 until array.length()) {
-                            array.optJSONObject(i)?.let { plugins.add(parsePluginObject(it, repoId)) }
+                            array.optJSONObject(i)?.let {
+                                plugins.add(parsePluginObject(it, repoId, sourceUrl))
+                            }
                         }
-                        if (plugins.isEmpty()) {
+                        val uniquePlugins = plugins.distinctBy { it.internalName }
+                        if (uniquePlugins.isEmpty()) {
                             return@withContext RepoValidationResult.Error(
                                 message = "Plugin list contains no usable extension definitions.",
                                 httpCode = 200
@@ -243,13 +321,13 @@ class CloudStreamRepoParser(
                         }
                         return@withContext buildSuccess(
                             CloudStreamRepoManifest(
-                                name = "Plugin list (${plugins.size} extensions)",
+                                name = "Plugin list (${uniquePlugins.size} extensions)",
                                 description = "Direct plugin list loaded from $sourceUrl",
                                 manifestVersion = 1,
                                 url = sourceUrl,
-                                plugins = plugins
+                                plugins = uniquePlugins
                             ),
-                            plugins
+                            uniquePlugins
                         )
                     }
 
@@ -283,34 +361,62 @@ class CloudStreamRepoParser(
     }
 
     private fun fetchPluginList(listUrl: String, repoId: String): List<CloudStreamPluginManifest> {
-        val request = Request.Builder()
-            .url(listUrl)
-            .header("User-Agent", ProviderHttp.USER_AGENT)
-            .header("Accept", "application/json, text/plain, */*")
-            .build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            val body = response.body?.string() ?: throw IOException("empty body")
-            val trimmed = body.trim()
-            if (!trimmed.startsWith("[")) throw IOException("plugin list is not a JSON array")
-            val array = JSONArray(trimmed)
-            val results = mutableListOf<CloudStreamPluginManifest>()
-            for (i in 0 until array.length()) {
-                array.optJSONObject(i)?.let { results.add(parsePluginObject(it, repoId)) }
+        val candidates = resolveCandidateUrls(listUrl)
+        var lastError: Exception? = null
+        for (candidate in candidates) {
+            try {
+                val request = Request.Builder()
+                    .url(candidate)
+                    .header("User-Agent", ProviderHttp.USER_AGENT)
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Cache-Control", "no-cache")
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+                    val body = response.body?.string() ?: throw IOException("empty body")
+                    val trimmed = stripBom(body)
+                    val base = response.request.url.toString()
+                    val array: JSONArray = when {
+                        trimmed.startsWith("[") -> JSONArray(trimmed)
+                        trimmed.startsWith("{") -> JSONObject(trimmed).optJSONArray("plugins")
+                            ?: throw IOException("JSON object has no 'plugins' array")
+                        else -> throw IOException("plugin list is not valid JSON")
+                    }
+                    val results = mutableListOf<CloudStreamPluginManifest>()
+                    for (i in 0 until array.length()) {
+                        array.optJSONObject(i)?.let {
+                            results.add(parsePluginObject(it, repoId, base))
+                        }
+                    }
+                    return results
+                }
+            } catch (e: Exception) {
+                lastError = e
             }
-            return results
         }
+        throw lastError ?: IOException("Unable to load plugin list: $listUrl")
     }
 
-    fun parsePluginObject(json: JSONObject, repoId: String): CloudStreamPluginManifest {
+    fun parsePluginObject(
+        json: JSONObject,
+        repoId: String,
+        baseUrl: String = ""
+    ): CloudStreamPluginManifest {
         val name = json.optString("name", "").ifBlank { "Unnamed extension" }
         val internalName = json.optString("internalName", "")
+            .ifBlank { name.replace(Regex("[^a-zA-Z0-9._-]"), "_") }
             .ifBlank { "plugin_" + Math.abs(json.toString().hashCode()) }
         val version = json.optInt("version", 1)
         val description = json.optString("description", "")
         val language = json.optString("language", "")
-        val iconUrl = json.optString("iconUrl", "")
-        val pluginUrl = json.optString("url", "")
+        val rawIconUrl = json.optString("iconUrl", "")
+        val iconUrl = if (baseUrl.isNotBlank() && rawIconUrl.isNotBlank()) {
+            resolveRelativeUrl(baseUrl, rawIconUrl)
+        } else rawIconUrl
+        val rawPluginUrl = json.optString("url", "")
+        val pluginUrl = if (baseUrl.isNotBlank() && rawPluginUrl.isNotBlank()) {
+            resolveRelativeUrl(baseUrl, rawPluginUrl)
+        } else rawPluginUrl
         val apiVersion = json.optInt("apiVersion", 1)
         val status = json.optInt("status", 1)
 
@@ -335,28 +441,27 @@ class CloudStreamRepoParser(
         val (compatibility, reason) = when {
             spec != null && staticCount > 0 ->
                 ExtensionCompatibility.COMPATIBLE to
-                    "Executable: static catalog with $staticCount declared entries."
+                    "Ready: static catalog ($staticCount entries)"
 
             spec != null && spec.search != null ->
                 ExtensionCompatibility.COMPATIBLE_WITH_ADAPTER to
-                    "Executable: JSON search adapter over ${spec.baseUrl}."
+                    "Ready: JSON adapter (${spec.baseUrl})"
 
             spec != null ->
                 ExtensionCompatibility.UNSUPPORTED to
-                    "Manifest declares a 'streamx' block with no search endpoint and no catalog items."
+                    "Incomplete 'streamx' block (missing search endpoint or items)."
 
             isBytecodeUrl(pluginUrl) ->
                 ExtensionCompatibility.BYTECODE_RESTRICTED to
-                    "Executable: compiled CloudStream ${pluginUrl.substringAfterLast('.')} bytecode extension."
+                    "CloudStream .${pluginUrl.substringAfterLast('.').substringBefore('?')} extension (ready to install)"
 
             hasSpec ->
                 ExtensionCompatibility.UNSUPPORTED to
-                    "Not executable: 'streamx' block is malformed (missing baseUrl or endpoints)."
+                    "Malformed 'streamx' block (missing baseUrl or endpoints)."
 
             else ->
                 ExtensionCompatibility.UNSUPPORTED to
-                    "Not executable: the manifest declares no StreamX interface (no 'streamx' block). " +
-                    "CloudStream .cs3 plugins require the CloudStream runtime, which StreamX does not embed."
+                    "No downloadable .cs3 URL or 'streamx' block found in manifest."
         }
 
         return CloudStreamPluginManifest(
@@ -381,7 +486,7 @@ class CloudStreamRepoParser(
     }
 
     private fun isBytecodeUrl(url: String): Boolean {
-        val lower = url.lowercase()
+        val lower = url.substringBefore('?').substringBefore('#').lowercase()
         return lower.endsWith(".cs3") || lower.endsWith(".dex") || lower.endsWith(".jar") ||
             lower.endsWith(".apk")
     }

@@ -349,6 +349,7 @@ fun StreamXMainApp() {
                             onNavigateToSearch = { switchTab(StreamXNavTab.SEARCH) },
                             onNavigateToExtensions = { navigateTo(StreamXScreen.Extensions) },
                             onNavigateToDiscover = { switchTab(StreamXNavTab.DISCOVER) },
+                            onNavigateToDownloads = { navigateTo(StreamXScreen.Downloads) },
                             isActive = isSelected
                         )
                         StreamXNavTab.DISCOVER -> DiscoverScreen(
@@ -456,12 +457,17 @@ fun StreamXMainApp() {
                             val lastSaved = remember(screen.media.id, screen.episode.id) {
                                 mutableLongStateOf(0L)
                             }
+                            val isOfflinePlayback = remember(screen.sources) {
+                                screen.sources.isNotEmpty() && screen.sources.all {
+                                    it.url.startsWith("/") || it.url.startsWith("file://")
+                                }
+                            }
                             StreamXPlayerScreen(
                                 mediaTitle = screen.media.title,
                                 episode = screen.episode,
                                 sources = screen.sources,
                                 initialPositionMs = screen.initialPos,
-                                allEpisodes = screen.media.episodes,
+                                allEpisodes = if (isOfflinePlayback) emptyList() else screen.media.episodes,
                                 onPositionUpdate = { posMs, durationMs ->
                                     val now = System.currentTimeMillis()
                                     if (durationMs > 0 && (now - lastSaved.longValue > 4_000 || posMs == 0L)) {
@@ -495,14 +501,30 @@ fun StreamXMainApp() {
                                         StreamXScreen.Player(screen.media, prevEp, cached, 0L)
                                 },
                                 onResolveSources = {
-                                    app.extensionManager.resolveSources(screen.media, screen.episode)
+                                    if (isOfflinePlayback) Result.success(screen.sources)
+                                    else app.extensionManager.resolveSources(screen.media, screen.episode)
                                 },
-                                onResolveSourcesStreaming = {
-                                    app.extensionManager.resolveSourcesStreaming(screen.media, screen.episode)
+                                onResolveSourcesStreaming = if (isOfflinePlayback) null else {
+                                    { app.extensionManager.resolveSourcesStreaming(screen.media, screen.episode) }
                                 },
-                                onForceRefreshSourcesStreaming = {
-                                    app.extensionManager.invalidateSourcesCache(screen.media.id, screen.episode.id)
-                                    app.extensionManager.resolveSourcesStreaming(screen.media, screen.episode, forceRefresh = true)
+                                onForceRefreshSourcesStreaming = if (isOfflinePlayback) null else {
+                                    {
+                                        app.extensionManager.invalidateSourcesCache(screen.media.id, screen.episode.id)
+                                        app.extensionManager.resolveSourcesStreaming(screen.media, screen.episode, forceRefresh = true)
+                                    }
+                                },
+                                onDownloadSource = if (isOfflinePlayback) null else { src ->
+                                    app.downloadManager.startDownload(
+                                        mediaId = screen.media.id,
+                                        episodeId = screen.episode.id,
+                                        title = screen.media.title,
+                                        subTitle = screen.episode.title,
+                                        posterUrl = screen.media.posterUrl,
+                                        streamUrl = src.url,
+                                        headers = src.headers,
+                                        format = src.format,
+                                        quality = src.quality
+                                    )
                                 },
                                 onClosePlayer = { popBack() }
                             )

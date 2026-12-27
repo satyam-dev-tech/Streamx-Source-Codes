@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -85,7 +86,8 @@ import com.example.ui.theme.StreamXTextSecondary
 @Composable
 fun StreamXHeader(
     onSearchClick: () -> Unit,
-    onExtensionsClick: () -> Unit
+    onExtensionsClick: () -> Unit,
+    onDownloadsClick: (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier
@@ -130,6 +132,16 @@ fun StreamXHeader(
                 size = 38.dp,
                 modifier = Modifier.testTag("search_header_button")
             )
+
+            if (onDownloadsClick != null) {
+                IosCircularGlassButton(
+                    icon = Icons.Default.Download,
+                    contentDescription = "Downloads",
+                    onClick = onDownloadsClick,
+                    size = 38.dp,
+                    modifier = Modifier.testTag("downloads_header_button")
+                )
+            }
 
             IosCircularGlassButton(
                 icon = Icons.Default.GridView,

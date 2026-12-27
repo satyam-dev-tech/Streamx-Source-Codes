@@ -7,6 +7,8 @@ import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.plugins.BasePlugin
 import dalvik.system.DexClassLoader
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import org.json.JSONObject
@@ -25,10 +27,12 @@ class Cs3PluginManager(private val httpClient: OkHttpClient = ProviderHttp.clien
 
     companion object {
         private const val TAG = "Cs3PluginManager"
+        private val loadMutex = Mutex()
     }
 
     /** Load a .cs3 plugin file and return its MainAPI instances */
-    suspend fun loadPlugin(file: File, manifest: CloudStreamPluginManifest): PluginLoadResult = withContext(Dispatchers.IO) {
+    suspend fun loadPlugin(file: File, manifest: CloudStreamPluginManifest): PluginLoadResult = loadMutex.withLock {
+        withContext(Dispatchers.IO) {
         Log.d(TAG, "[Stage 1/6] Starting .cs3 plugin load for '${manifest.name}' (Internal ID: ${manifest.internalName}, Version: ${manifest.version})")
         Log.d(TAG, "[Stage 1/6] Target file path: ${file.absolutePath}, Size: ${file.length()} bytes")
 
@@ -36,6 +40,19 @@ class Cs3PluginManager(private val httpClient: OkHttpClient = ProviderHttp.clien
             val err = "CS3 archive file does not exist or is empty: ${file.absolutePath}"
             Log.e(TAG, "[Stage 1/6 ERROR] $err")
             return@withContext PluginLoadResult.Failure(err)
+        }
+
+        // Validate ZIP archive integrity before handing to DexClassLoader
+        val validZip = try {
+            ZipFile(file).use { zip -> zip.size() > 0 }
+        } catch (e: Throwable) {
+            Log.e(TAG, "[Stage 1/6 ERROR] Corrupt .cs3 archive '${file.name}': ${e.message}")
+            runCatching { file.delete() }
+            return@withContext PluginLoadResult.Failure("Corrupt .cs3 file (deleted for clean retry): ${e.message}")
+        }
+        if (!validZip) {
+            runCatching { file.delete() }
+            return@withContext PluginLoadResult.Failure("Empty .cs3 archive (deleted for clean retry)")
         }
 
         // 1. Mark file read-only (Android 14+ requirement for DexClassLoader)
@@ -58,10 +75,10 @@ class Cs3PluginManager(private val httpClient: OkHttpClient = ProviderHttp.clien
             Log.d(TAG, "[Stage 2/6] Fallback class name from raw JSON: '$pluginClassName'")
         }
 
-        // 3. Create DexClassLoader with app process ClassLoader as parent
+        // 3. Create DexClassLoader with app process ClassLoader as parent (isolated dex-opt per plugin)
         val parentClassLoader = Cs3PluginManager::class.java.classLoader
             ?: ClassLoader.getSystemClassLoader()
-        val dexOutputDir = File(file.parentFile, "dex-opt")
+        val dexOutputDir = File(file.parentFile, "dex-opt/${file.nameWithoutExtension}")
         dexOutputDir.mkdirs()
 
         Log.d(TAG, "[Stage 3/6] Creating DexClassLoader for ${file.name} with parent: ${parentClassLoader.javaClass.name}")
@@ -165,6 +182,7 @@ class Cs3PluginManager(private val httpClient: OkHttpClient = ProviderHttp.clien
 
         Log.d(TAG, "[Stage 6/6 SUCCESS] Successfully loaded .cs3 plugin '${manifest.name}' with MainAPI(s): ${mainApis.map { it.name }}")
         PluginLoadResult.Success(mainApis, emptyList())
+        }
     }
 
     private fun extractPluginClassNameFromZip(file: File): String? {

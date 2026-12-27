@@ -1,3 +1,5 @@
+@file:kotlin.OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package com.example.ui.screens
 
 import android.widget.Toast
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Sync
@@ -48,6 +51,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -120,12 +124,20 @@ fun ExtensionsScreen(
     val tabs = listOf("Installed Extensions", "Repositories", "Add CloudStream Repo")
 
     val installedPlugins by app.extensionManager.installedPlugins.collectAsState(initial = emptyList())
+    val installedIds = remember(installedPlugins) { installedPlugins.map { it.id }.toSet() }
     val availableRepos by app.extensionManager.availableRepos.collectAsState(initial = emptyList())
     val validationResult by app.extensionManager.lastValidationResult.collectAsState(initial = RepoValidationResult.Idle)
     val providerStatuses by app.extensionManager.providerStatuses.collectAsState(initial = emptyMap())
-    val autoInstall by app.preferences.autoInstallExtensions.collectAsState(initial = true)
+    val autoInstall by app.preferences.autoInstallExtensions.collectAsState(initial = false)
     var isHealthRunning by remember { mutableStateOf(false) }
     var lastHealthMessage by remember { mutableStateOf<String?>(null) }
+
+    // Manual extension picker state (never auto-downloads everything unless user opts in!)
+    var pluginSearchQuery by remember { mutableStateOf("") }
+    var installingPluginIds by remember { mutableStateOf(setOf<String>()) }
+    var browsingRepo by remember { mutableStateOf<ExtensionRepo?>(null) }
+    var browsingRepoPlugins by remember { mutableStateOf<List<CloudStreamPluginManifest>>(emptyList()) }
+    var isLoadingRepoPlugins by remember { mutableStateOf(false) }
 
     val registeredCount = providerStatuses.values.count { it.state == ProviderState.REGISTERED }
     val failedCount = providerStatuses.values.count {
@@ -139,7 +151,9 @@ fun ExtensionsScreen(
     // Auto-validate whenever user pastes/changes repo URL (debounced)
     LaunchedEffect(repoUrlInput) {
         val trimmed = repoUrlInput.trim()
-        if (trimmed.length > 8 && (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.contains("github.com"))) {
+        if (trimmed.length > 8 && (trimmed.startsWith("http://") || trimmed.startsWith("https://") ||
+                trimmed.startsWith("cloudstreamrepo://") || trimmed.contains("github.com") || trimmed.contains("gitlab.com"))
+        ) {
             isAutoValidating = true
             delay(600) // Debounce
             app.extensionManager.validateRepositoryUrl(trimmed)
@@ -408,6 +422,15 @@ fun ExtensionsScreen(
                     items(availableRepos, key = { it.id }) { repo ->
                         RepositoryCard(
                             repo = repo,
+                            onBrowse = {
+                                browsingRepo = repo
+                                browsingRepoPlugins = emptyList()
+                                isLoadingRepoPlugins = true
+                                coroutineScope.launch {
+                                    browsingRepoPlugins = app.extensionManager.getPluginsForSavedRepo(repo.id)
+                                    isLoadingRepoPlugins = false
+                                }
+                            },
                             onToggle = { enabled ->
                                 coroutineScope.launch {
                                     app.extensionManager.toggleRepo(repo.id, enabled)
@@ -507,8 +530,7 @@ fun ExtensionsScreen(
                                 Spacer(modifier = Modifier.height(10.dp))
 
                                 Text(
-                                    text = "Example URL (its extensions are compiled CloudStream .cs3 plugins, which " +
-                                        "StreamX will report as not executable):",
+                                    text = "Supports GitHub, raw JSON, GitLab, Codeberg, and cloudstreamrepo:// URLs. Adding a repo will NOT auto-download all extensions — pick only the ones you want.",
                                     color = StreamXTextMuted,
                                     fontSize = 11.sp,
                                     lineHeight = 15.sp
@@ -555,14 +577,22 @@ fun ExtensionsScreen(
                                     onClick = {
                                         coroutineScope.launch {
                                             val result = app.extensionManager.validateRepositoryUrl(repoUrlInput)
-                                            // Optional automatic installation of every executable extension.
-                                            if (autoInstall && result is RepoValidationResult.Success) {
-                                                app.extensionManager.installRepositoryWithPlugins(
-                                                    manifest = result.repoManifest,
-                                                    plugins = result.detectedPlugins,
-                                                    installAllCompatible = true
-                                                ).onSuccess { summary ->
-                                                    Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
+                                            if (result is RepoValidationResult.Success) {
+                                                if (autoInstall) {
+                                                    app.extensionManager.installRepositoryWithPlugins(
+                                                        manifest = result.repoManifest,
+                                                        plugins = result.detectedPlugins,
+                                                        installAllCompatible = true
+                                                    ).onSuccess { summary ->
+                                                        Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
+                                                    }
+                                                } else {
+                                                    app.extensionManager.addRepositoryOnly(
+                                                        manifest = result.repoManifest,
+                                                        plugins = result.detectedPlugins
+                                                    ).onSuccess { summary ->
+                                                        Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
+                                                    }
                                                 }
                                             }
                                         }
@@ -805,64 +835,197 @@ fun ExtensionsScreen(
 
                                         Spacer(modifier = Modifier.height(14.dp))
 
-                                        Button(
-                                            onClick = {
-                                                coroutineScope.launch {
-                                                    val r = app.extensionManager.installRepositoryWithPlugins(
-                                                        manifest = repo,
-                                                        plugins = res.detectedPlugins,
-                                                        installAllCompatible = true
-                                                    )
-                                                    r.onSuccess {
-                                                        Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
-                                                        selectedTabIndex = 0
-                                                    }.onFailure {
-                                                        Toast.makeText(context, "Install failed: ${it.message}", Toast.LENGTH_LONG).show()
-                                                    }
-                                                }
-                                            },
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = StreamXCyan,
-                                                contentColor = StreamXDarkBg
-                                            ),
-                                            shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(44.dp)
-                                                .testTag("install_all_button")
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(
-                                                text = "Install All Compatible Extensions (${res.compatibleCount})",
-                                                fontWeight = FontWeight.Bold
-                                            )
+                                            Button(
+                                                onClick = {
+                                                    coroutineScope.launch {
+                                                        val r = app.extensionManager.addRepositoryOnly(
+                                                            manifest = repo,
+                                                            plugins = res.detectedPlugins
+                                                        )
+                                                        r.onSuccess {
+                                                            Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+                                                            selectedTabIndex = 1
+                                                        }.onFailure {
+                                                            Toast.makeText(context, "Save failed: ${it.message}", Toast.LENGTH_LONG).show()
+                                                        }
+                                                    }
+                                                },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = StreamXCyan,
+                                                    contentColor = StreamXDarkBg
+                                                ),
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(42.dp)
+                                            ) {
+                                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Save Repo Only", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                            }
+
+                                            OutlinedButton(
+                                                onClick = {
+                                                    coroutineScope.launch {
+                                                        val r = app.extensionManager.installRepositoryWithPlugins(
+                                                            manifest = repo,
+                                                            plugins = res.detectedPlugins,
+                                                            installAllCompatible = true
+                                                        )
+                                                        r.onSuccess {
+                                                            Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+                                                            selectedTabIndex = 0
+                                                        }.onFailure {
+                                                            Toast.makeText(context, "Install failed: ${it.message}", Toast.LENGTH_LONG).show()
+                                                        }
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier
+                                                    .height(42.dp)
+                                                    .testTag("install_all_button")
+                                            ) {
+                                                Text("Install All (${res.compatibleCount})", fontSize = 11.5.sp, color = StreamXTextPrimary)
+                                            }
                                         }
                                     }
                                 }
                             }
 
                             item {
-                                Text(
-                                    text = "Detected Extensions in Repository",
-                                    color = StreamXTextPrimary,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp,
-                                    modifier = Modifier.padding(top = 8.dp)
-                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "Detected Extensions (${res.detectedPlugins.size})",
+                                        color = StreamXTextPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                        modifier = Modifier.padding(top = 6.dp)
+                                    )
+                                    OutlinedTextField(
+                                        value = pluginSearchQuery,
+                                        onValueChange = { pluginSearchQuery = it },
+                                        placeholder = { Text("Search extensions…", fontSize = 12.sp) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Search, contentDescription = null, tint = StreamXTextMuted, modifier = Modifier.size(18.dp))
+                                        },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = StreamXCyan,
+                                            unfocusedBorderColor = StreamXBorder,
+                                            focusedTextColor = StreamXTextPrimary,
+                                            unfocusedTextColor = StreamXTextPrimary
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
                             }
 
-                            items(res.detectedPlugins, key = { it.id }) { plugin ->
+                            val filteredDetected = res.detectedPlugins.filter { p ->
+                                pluginSearchQuery.isBlank() ||
+                                    p.name.contains(pluginSearchQuery, ignoreCase = true) ||
+                                    p.description.contains(pluginSearchQuery, ignoreCase = true) ||
+                                    p.language.contains(pluginSearchQuery, ignoreCase = true)
+                            }
+                            items(filteredDetected, key = { it.id }) { plugin ->
+                                val isInstalled = installedIds.contains(plugin.internalName)
+                                val isInstalling = installingPluginIds.contains(plugin.internalName)
                                 DetectedPluginCard(
                                     plugin = plugin,
+                                    isInstalled = isInstalled,
+                                    isInstalling = isInstalling,
                                     onInstall = {
+                                        if (isInstalling) return@DetectedPluginCard
+                                        installingPluginIds = installingPluginIds + plugin.internalName
                                         coroutineScope.launch {
-                                            app.extensionManager.installSinglePlugin(plugin)
-                                            Toast.makeText(context, "Installed ${plugin.name}", Toast.LENGTH_SHORT).show()
+                                            try {
+                                                // Make sure the parent repository is saved too
+                                                app.extensionManager.addRepositoryOnly(repo, res.detectedPlugins)
+                                                app.extensionManager.installSinglePlugin(plugin)
+                                                Toast.makeText(context, "Installed ${plugin.name}", Toast.LENGTH_SHORT).show()
+                                            } catch (e: Exception) {
+                                                Toast.makeText(context, "Failed: ${e.message}", Toast.LENGTH_LONG).show()
+                                            } finally {
+                                                installingPluginIds = installingPluginIds - plugin.internalName
+                                            }
                                         }
                                     }
                                 )
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Saved repository extension browser sheet (install only the extensions you want!)
+    val repoToBrowse = browsingRepo
+    if (repoToBrowse != null) {
+        ModalBottomSheet(
+            onDismissRequest = { browsingRepo = null },
+            containerColor = StreamXSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = repoToBrowse.name,
+                    color = StreamXTextPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (isLoadingRepoPlugins) "Loading extensions…" else "${browsingRepoPlugins.size} extensions — tap Install on any you want",
+                    color = StreamXTextSecondary,
+                    fontSize = 12.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                if (isLoadingRepoPlugins) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = StreamXCyan, strokeWidth = 2.5.dp)
+                    }
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(420.dp)
+                    ) {
+                        items(browsingRepoPlugins, key = { it.internalName }) { plugin ->
+                            val isInstalled = installedIds.contains(plugin.internalName)
+                            val isInstalling = installingPluginIds.contains(plugin.internalName)
+                            DetectedPluginCard(
+                                plugin = plugin,
+                                isInstalled = isInstalled,
+                                isInstalling = isInstalling,
+                                onInstall = {
+                                    if (isInstalling) return@DetectedPluginCard
+                                    installingPluginIds = installingPluginIds + plugin.internalName
+                                    coroutineScope.launch {
+                                        try {
+                                            app.extensionManager.installSinglePlugin(plugin.copy(repoId = repoToBrowse.id))
+                                            Toast.makeText(context, "Installed ${plugin.name}", Toast.LENGTH_SHORT).show()
+                                        } catch (e: Exception) {
+                                            Toast.makeText(context, "Failed: ${e.message}", Toast.LENGTH_LONG).show()
+                                        } finally {
+                                            installingPluginIds = installingPluginIds - plugin.internalName
+                                        }
+                                    }
+                                }
+                            )
                         }
                     }
                 }
@@ -874,6 +1037,8 @@ fun ExtensionsScreen(
 @Composable
 fun DetectedPluginCard(
     plugin: CloudStreamPluginManifest,
+    isInstalled: Boolean = false,
+    isInstalling: Boolean = false,
     onInstall: () -> Unit
 ) {
     Surface(
@@ -922,19 +1087,24 @@ fun DetectedPluginCard(
 
                 Button(
                     onClick = onInstall,
-                    enabled = plugin.compatibility.isExecutable(),
+                    enabled = plugin.compatibility.isExecutable() && !isInstalled && !isInstalling,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = StreamXCyan,
-                        contentColor = StreamXDarkBg,
-                        disabledContainerColor = StreamXSurfaceVariant,
-                        disabledContentColor = StreamXTextMuted
+                        containerColor = if (isInstalled) StreamXGreen.copy(alpha = 0.2f) else StreamXCyan,
+                        contentColor = if (isInstalled) StreamXGreen else StreamXDarkBg,
+                        disabledContainerColor = if (isInstalled) StreamXGreen.copy(alpha = 0.2f) else StreamXSurfaceVariant,
+                        disabledContentColor = if (isInstalled) StreamXGreen else StreamXTextMuted
                     ),
                     shape = RoundedCornerShape(6.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.height(32.dp)
                 ) {
                     Text(
-                        text = if (plugin.compatibility.isExecutable()) "Install" else "Not executable",
+                        text = when {
+                            isInstalled -> "Installed"
+                            isInstalling -> "Installing…"
+                            plugin.compatibility.isExecutable() -> "Install"
+                            else -> "Unavailable"
+                        },
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -1170,11 +1340,13 @@ fun ExtensionPluginCard(
 @Composable
 fun RepositoryCard(
     repo: ExtensionRepo,
+    onBrowse: () -> Unit = {},
     onToggle: (Boolean) -> Unit,
     onRefresh: () -> Unit,
     onDelete: () -> Unit
 ) {
     Surface(
+        onClick = onBrowse,
         color = StreamXSurface,
         shape = RoundedCornerShape(12.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, StreamXBorder),
@@ -1252,12 +1424,21 @@ fun RepositoryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "${repo.pluginCount} extension(s) installed",
-                    color = StreamXCyan,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "${repo.pluginCount} available",
+                        color = StreamXCyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    TextButton(
+                        onClick = onBrowse,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(28.dp)
+                    ) {
+                        Text("Browse Extensions", fontSize = 11.sp, color = StreamXGreen, fontWeight = FontWeight.Bold)
+                    }
+                }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(

@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HighQuality
@@ -301,6 +302,7 @@ fun StreamXPlayerScreen(
     onResolveSources: suspend () -> Result<List<StreamSource>> = { Result.success(emptyList()) },
     onResolveSourcesStreaming: (() -> Flow<StreamSource>)? = null,
     onForceRefreshSourcesStreaming: (() -> Flow<StreamSource>)? = null,
+    onDownloadSource: ((StreamSource) -> Unit)? = null,
     onClosePlayer: () -> Unit
 ) {
     val context = LocalContext.current
@@ -467,33 +469,43 @@ fun StreamXPlayerScreen(
         }
     }
 
-    fun ensureVlcPlayer(): Pair<LibVLC, VlcMediaPlayer>? {
+    fun ensureVlcPlayer(): Result<Pair<LibVLC, VlcMediaPlayer>> {
         val existingLib = vlcInstance
         val existingMp = vlcPlayer
-        if (existingLib != null && existingMp != null) return existingLib to existingMp
-        return try {
-            val options = ArrayList<String>().apply {
-                add("--framedrop")
-                add("--network-caching=2000")
-                add("--file-caching=2000")
-                add("--live-caching=2000")
-                add("--clock-synchro=0")
-                add("--http-reconnect")
-                add("--avcodec-hw=any")
-                add("--codec=all")
-            }
-            val lib = LibVLC(context.applicationContext, options)
-            val mp = VlcMediaPlayer(lib)
-            mp.volume = 100
-            mp.rate = currentSpeed
-            applyVlcScale(mp, currentResizeMode)
-            vlcInstance = lib
-            vlcPlayer = mp
-            lib to mp
-        } catch (t: Throwable) {
-            StreamXPlayerLogger.logError("Failed to initialize LibVLC engine", t)
-            null
+        if (existingLib != null && existingMp != null) return Result.success(existingLib to existingMp)
+
+        val appCtx = context.applicationContext
+        val safeOptions = ArrayList<String>().apply {
+            add("--drop-late-frames")
+            add("--skip-frames")
+            add("--network-caching=2000")
+            add("--file-caching=2000")
+            add("--live-caching=2000")
         }
+
+        var lastError: Throwable? = null
+        val attempts: List<() -> LibVLC> = listOf(
+            { LibVLC(appCtx, safeOptions) },
+            { LibVLC(appCtx) },
+            { LibVLC(context) }
+        )
+
+        for (create in attempts) {
+            try {
+                val lib = create()
+                val mp = VlcMediaPlayer(lib)
+                mp.volume = 100
+                mp.rate = currentSpeed
+                applyVlcScale(mp, currentResizeMode)
+                vlcInstance = lib
+                vlcPlayer = mp
+                return Result.success(lib to mp)
+            } catch (t: Throwable) {
+                lastError = t
+                StreamXPlayerLogger.logError("LibVLC init attempt failed: ${t.javaClass.simpleName}: ${t.message}", t)
+            }
+        }
+        return Result.failure(lastError ?: IllegalStateException("LibVLC init failed"))
     }
 
     fun safeCurrentPositionMs(): Long {
@@ -513,9 +525,11 @@ fun StreamXPlayerScreen(
 
     fun switchToVlcEngine(source: StreamSource, targetMs: Long, reason: String) {
         StreamXPlayerLogger.logFallback("${source.id}[EXO]", "${source.id}[VLC]", reason)
-        val pair = ensureVlcPlayer()
-        if (pair == null) {
-            showGesture("VLC engine unavailable", Icons.Default.Refresh)
+        val initResult = ensureVlcPlayer()
+        if (initResult.isFailure) {
+            val err = initResult.exceptionOrNull()
+            val detail = listOfNotNull(err?.javaClass?.simpleName, err?.message?.take(40)).joinToString(": ")
+            showGesture("VLC error: ${detail.ifBlank { "unavailable" }}", Icons.Default.Refresh)
             return
         }
         runCatching { exoPlayer.pause() }
@@ -591,8 +605,11 @@ fun StreamXPlayerScreen(
     }
 
     fun loadSourceVlc(source: StreamSource, seekPosMs: Long) {
-        val pair = ensureVlcPlayer() ?: run {
-            playbackError = "VLC engine failed to initialize."
+        val initResult = ensureVlcPlayer()
+        val pair = initResult.getOrNull()
+        if (pair == null) {
+            val err = initResult.exceptionOrNull()
+            playbackError = "VLC engine error: ${err?.javaClass?.simpleName}: ${err?.message ?: "unavailable"}"
             isBuffering = false
             return
         }
@@ -621,32 +638,34 @@ fun StreamXPlayerScreen(
             if (mp.isPlaying) mp.stop()
             var rawUrl = source.url.trim()
             if (rawUrl.startsWith("//")) rawUrl = "https:$rawUrl"
-            val media = if (rawUrl.startsWith("/")) {
-                Media(lib, rawUrl)
-            } else {
-                Media(lib, Uri.parse(rawUrl))
+            val isLocalFile = rawUrl.startsWith("/") || rawUrl.startsWith("file://")
+            val media = when {
+                rawUrl.startsWith("/") -> Media(lib, rawUrl)
+                rawUrl.startsWith("file://") -> Media(lib, Uri.parse(rawUrl).path ?: rawUrl)
+                else -> Media(lib, Uri.parse(rawUrl))
             }
-            val lower = rawUrl.lowercase()
-            val fmt = source.format.lowercase()
-            when {
-                fmt.contains("hls") || lower.contains(".m3u8") -> media.addOption(":demux=hls")
-                fmt.contains("dash") || lower.contains(".mpd") -> media.addOption(":demux=dash")
-            }
-            media.addOption(":http-reconnect=true")
-            media.addOption(":network-caching=2000")
-            media.addOption(":clock-synchro=0")
-            media.addOption(":avcodec-hw=any")
+            media.setHWDecoderEnabled(true, false)
+            if (!isLocalFile) {
+                val lower = rawUrl.lowercase()
+                val fmt = source.format.lowercase()
+                when {
+                    fmt.contains("hls") || lower.contains(".m3u8") -> media.addOption(":demux=hls")
+                    fmt.contains("dash") || lower.contains(".mpd") -> media.addOption(":demux=dash")
+                }
+                media.addOption(":http-reconnect=true")
+                media.addOption(":network-caching=2000")
 
-            val userAgent = source.headers.entries
-                .firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
-                ?: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-            media.addOption(":http-user-agent=$userAgent")
+                val userAgent = source.headers.entries
+                    .firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
+                    ?: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                media.addOption(":http-user-agent=$userAgent")
 
-            source.headers.forEach { (key, value) ->
-                when (key.lowercase()) {
-                    "user-agent", "host", "range", "content-length", "accept-encoding" -> {}
-                    "referer" -> media.addOption(":http-referrer=$value")
-                    else -> media.addOption(":http-header=$key: $value")
+                source.headers.forEach { (key, value) ->
+                    when (key.lowercase()) {
+                        "user-agent", "host", "range", "content-length", "accept-encoding" -> {}
+                        "referer" -> media.addOption(":http-referrer=$value")
+                        else -> media.addOption(":http-header=$key: $value")
+                    }
                 }
             }
 
@@ -663,7 +682,7 @@ fun StreamXPlayerScreen(
         } catch (t: Throwable) {
             StreamXPlayerLogger.logError("VLC failed to prepare ${source.id}", t)
             vlcFailedUrls.add(source.url)
-            playbackError = t.localizedMessage ?: "Failed to load stream in VLC."
+            playbackError = "${t.javaClass.simpleName}: ${t.localizedMessage ?: "Failed to load stream in VLC."}"
             isBuffering = false
         }
     }
@@ -1674,6 +1693,16 @@ fun StreamXPlayerScreen(
                             }
                             PlayerActionPill(Icons.Default.Speed, "${currentSpeed}x") {
                                 showSpeedSheet = true
+                            }
+                            val activeForDownload = selectedSource
+                            val isLocalOffline = activeForDownload?.url?.let {
+                                it.startsWith("/") || it.startsWith("file://")
+                            } == true
+                            if (onDownloadSource != null && activeForDownload != null && !isLocalOffline) {
+                                PlayerActionPill(Icons.Default.Download, "Download") {
+                                    onDownloadSource(activeForDownload)
+                                    showGesture("Downloading ${activeForDownload.quality}…", Icons.Default.Download)
+                                }
                             }
                             PlayerActionPill(Icons.Default.AspectRatio, currentResizeMode.label) {
                                 val nextIdx = (currentResizeMode.ordinal + 1) % PlayerResizeMode.entries.size

@@ -111,6 +111,7 @@ fun HomeScreen(
     onNavigateToSearch: () -> Unit,
     onNavigateToExtensions: () -> Unit,
     onNavigateToDiscover: () -> Unit,
+    onNavigateToDownloads: (() -> Unit)? = null,
     isActive: Boolean = true
 ) {
     val app = StreamXApp.instance
@@ -206,7 +207,8 @@ fun HomeScreen(
         ) {
             StreamXHeader(
                 onSearchClick = onNavigateToSearch,
-                onExtensionsClick = onNavigateToExtensions
+                onExtensionsClick = onNavigateToExtensions,
+                onDownloadsClick = onNavigateToDownloads
             )
 
             // Authentic iOS Sliding Segmented Control

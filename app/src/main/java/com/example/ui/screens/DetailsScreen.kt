@@ -1,3 +1,5 @@
+@file:kotlin.OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package com.example.ui.screens
 
 import android.widget.Toast
@@ -22,8 +24,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
@@ -38,6 +42,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -45,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -65,12 +71,15 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.StreamXApp
 import com.example.data.local.BookmarkEntity
+import com.example.model.DownloadStatus
 import com.example.model.Episode
 import com.example.model.MediaItem
 import com.example.model.StreamSource
 import com.example.ui.components.HorizontalMediaRow
 import com.example.ui.components.RatingBadge
 import com.example.ui.components.TypeBadge
+import com.example.ui.theme.IosBlue
+import com.example.ui.theme.IosOrange
 import com.example.ui.theme.StreamXAmber
 import com.example.ui.theme.StreamXBorder
 import com.example.ui.theme.StreamXCyan
@@ -104,6 +113,11 @@ fun DetailsScreen(
     var isResolvingSources by remember { mutableStateOf(false) }
     var sourceError by remember { mutableStateOf<String?>(null) }
 
+    // Download quality picker sheet state
+    var downloadTargetEpisode by remember { mutableStateOf<Episode?>(null) }
+    var isLoadingDownloadSources by remember { mutableStateOf(false) }
+    val downloadSources = remember { mutableStateListOf<StreamSource>() }
+
     fun playWithResolvedSources(media: MediaItem, episode: Episode, resumePos: Long) {
         sourceError = null
         // CloudStream-style instant open: hand off cached links (if any) and stream remaining links live inside the player.
@@ -124,9 +138,11 @@ fun DetailsScreen(
     val watchHistory by app.database.watchHistoryDao().observeHistoryForMedia(mediaId)
         .collectAsState(initial = null)
 
-    // Observe Downloads
+    // Observe Downloads & live progress
     val downloads by app.downloadManager.allDownloads
         .collectAsState(initial = emptyList())
+    val downloadMetrics by app.downloadManager.liveMetrics
+        .collectAsState(initial = emptyMap())
 
     LaunchedEffect(mediaId) {
         sourceError = null
@@ -587,6 +603,85 @@ fun DetailsScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
+
+                        // Primary Download button (opens quality picker or shows live progress / offline status)
+                        val primaryDl = firstEpisode?.let { ep -> downloads.firstOrNull { it.episodeId == ep.id } }
+                        val primaryProgress = primaryDl?.let { dl ->
+                            ((downloadMetrics[dl.id]?.progress ?: dl.progress) * 100).toInt()
+                        } ?: 0
+                        OutlinedButton(
+                            onClick = {
+                                if (firstEpisode == null) {
+                                    sourceError = "This provider returned the title without any playable episode."
+                                } else if (primaryDl?.status == DownloadStatus.COMPLETED) {
+                                    val localPath = primaryDl.localFilePath
+                                    val localFile = localPath?.let { java.io.File(it) }
+                                    if (localFile != null && localFile.exists() && localFile.length() > 0L) {
+                                        val offlineEp = firstEpisode.copy(
+                                            streamSources = listOf(
+                                                StreamSource(
+                                                    id = "local_${primaryDl.id}",
+                                                    name = "Offline download",
+                                                    quality = "Offline",
+                                                    url = localFile.absolutePath,
+                                                    format = localFile.extension.uppercase().ifBlank { "MP4" }
+                                                )
+                                            )
+                                        )
+                                        onPlayEpisode(item, offlineEp, offlineEp.streamSources, 0L)
+                                    } else {
+                                        downloadTargetEpisode = firstEpisode
+                                    }
+                                } else if (primaryDl?.status == DownloadStatus.DOWNLOADING) {
+                                    app.downloadManager.pauseDownload(primaryDl.id)
+                                    Toast.makeText(context, "Download paused", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    downloadTargetEpisode = firstEpisode
+                                }
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = when (primaryDl?.status) {
+                                    DownloadStatus.COMPLETED -> StreamXGreen
+                                    DownloadStatus.DOWNLOADING -> IosBlue
+                                    else -> StreamXTextPrimary
+                                }
+                            ),
+                            border = BorderStroke(
+                                1.dp,
+                                when (primaryDl?.status) {
+                                    DownloadStatus.COMPLETED -> StreamXGreen
+                                    DownloadStatus.DOWNLOADING -> IosBlue
+                                    else -> StreamXBorder
+                                }
+                            ),
+                            shape = RoundedCornerShape(23.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier
+                                .height(46.dp)
+                                .testTag("details_download_button")
+                        ) {
+                            Icon(
+                                imageVector = if (primaryDl?.status == DownloadStatus.COMPLETED) {
+                                    Icons.Default.DownloadDone
+                                } else {
+                                    Icons.Default.Download
+                                },
+                                contentDescription = "Download",
+                                tint = when (primaryDl?.status) {
+                                    DownloadStatus.COMPLETED -> StreamXGreen
+                                    DownloadStatus.DOWNLOADING -> IosBlue
+                                    else -> Color.White
+                                },
+                                modifier = Modifier.size(18.dp)
+                            )
+                            if (primaryDl?.status == DownloadStatus.DOWNLOADING) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("$primaryProgress%", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            } else if (primaryDl?.status == DownloadStatus.COMPLETED) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Offline", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                     }
 
                     // Synopsis Overview
@@ -754,30 +849,14 @@ fun DetailsScreen(
                                         IconButton(
                                             onClick = {
                                                 val existing = downloads.firstOrNull { it.episodeId == ep.id }
-                                                if (existing != null) {
-                                                    coroutineScope.launch {
-                                                        app.downloadManager.cancelOrDeleteDownload(existing.id)
-                                                    }
+                                                if (existing?.status == DownloadStatus.COMPLETED) {
+                                                    app.downloadManager.cancelOrDeleteDownload(existing.id)
+                                                    Toast.makeText(context, "Removed download for ${ep.title}", Toast.LENGTH_SHORT).show()
+                                                } else if (existing?.status == DownloadStatus.DOWNLOADING) {
+                                                    app.downloadManager.pauseDownload(existing.id)
+                                                    Toast.makeText(context, "Paused ${ep.title}", Toast.LENGTH_SHORT).show()
                                                 } else {
-                                                    coroutineScope.launch {
-                                                        val sources = app.extensionManager
-                                                            .resolveSources(item, ep)
-                                                            .getOrDefault(emptyList())
-                                                        val preferred = sources.firstOrNull()?.url
-                                                        if (preferred != null) {
-                                                            app.downloadManager.startDownload(
-                                                                mediaId = item.id,
-                                                                episodeId = ep.id,
-                                                                title = item.title,
-                                                                subTitle = ep.title,
-                                                                posterUrl = item.posterUrl,
-                                                                streamUrl = preferred
-                                                            )
-                                                            Toast.makeText(context, "Download queued for ${ep.title}", Toast.LENGTH_SHORT).show()
-                                                        } else {
-                                                            Toast.makeText(context, "No stream source available for download", Toast.LENGTH_SHORT).show()
-                                                        }
-                                                    }
+                                                    downloadTargetEpisode = ep
                                                 }
                                             }
                                         ) {
@@ -828,6 +907,145 @@ fun DetailsScreen(
                     Toast.makeText(context, "Shared link to ${item.title}", Toast.LENGTH_SHORT).show()
                 }
             )
+        }
+    }
+
+    // Download Quality Picker Sheet (streams links live & passes full HTTP headers/format to DownloadManager)
+    val dlEpisode = downloadTargetEpisode
+    if (dlEpisode != null) {
+        LaunchedEffect(dlEpisode.id) {
+            downloadSources.clear()
+            val cached = dlEpisode.streamSources.ifEmpty {
+                app.extensionManager.getCachedSources(item.id, dlEpisode.id)
+            }
+            cached.distinctBy { it.url }.forEach { downloadSources.add(it) }
+            isLoadingDownloadSources = true
+            try {
+                app.extensionManager.resolveSourcesStreaming(item, dlEpisode).collect { src ->
+                    if (downloadSources.none { it.url == src.url }) {
+                        downloadSources.add(src)
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                isLoadingDownloadSources = false
+            }
+        }
+
+        fun dlQualityRank(q: String): Int {
+            val l = q.lowercase()
+            return when {
+                l.contains("4k") || l.contains("2160") -> 5000
+                l.contains("1440") || l.contains("2k") -> 4000
+                l.contains("1080") -> 3000
+                l.contains("720") -> 2000
+                l.contains("480") -> 1000
+                l.contains("360") -> 500
+                else -> 1500
+            }
+        }
+
+        ModalBottomSheet(
+            onDismissRequest = { downloadTargetEpisode = null },
+            containerColor = StreamXSurface
+        ) {
+            val sortedSources = downloadSources.sortedByDescending { dlQualityRank(it.quality) }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Download Quality", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "${item.title} · ${dlEpisode.title}",
+                            color = StreamXTextSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (isLoadingDownloadSources) {
+                        CircularProgressIndicator(
+                            color = IosBlue,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                if (sortedSources.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 28.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isLoadingDownloadSources) "Finding downloadable links…" else "No downloadable sources found.",
+                            color = StreamXTextSecondary,
+                            fontSize = 13.sp
+                        )
+                    }
+                } else {
+                    sortedSources.forEach { src ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    downloadTargetEpisode = null
+                                    app.downloadManager.startDownload(
+                                        mediaId = item.id,
+                                        episodeId = dlEpisode.id,
+                                        title = item.title,
+                                        subTitle = dlEpisode.title,
+                                        posterUrl = item.posterUrl,
+                                        streamUrl = src.url,
+                                        headers = src.headers,
+                                        format = src.format,
+                                        quality = src.quality
+                                    )
+                                    Toast.makeText(
+                                        context,
+                                        "Downloading ${src.quality} (${src.format}) — check Downloads",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                                .padding(vertical = 12.dp, horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                color = if (src.quality.contains("4K", true)) IosOrange.copy(alpha = 0.2f) else IosBlue.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = src.quality,
+                                    color = if (src.quality.contains("4K", true)) IosOrange else IosBlue,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(src.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${src.format} · ${src.providerName}", color = StreamXTextSecondary, fontSize = 11.5.sp)
+                            }
+                            Icon(Icons.Default.Download, contentDescription = "Download", tint = IosBlue, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(24.dp))
+            }
         }
     }
 }
