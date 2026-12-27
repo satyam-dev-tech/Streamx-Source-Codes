@@ -146,17 +146,6 @@ fun HomeScreen(
         }
     }
 
-    val animatedAmbientPrimary by animateColorAsState(
-        targetValue = ambientPalette.primary,
-        animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
-        label = "home_ambient_primary"
-    )
-    val animatedAmbientSecondary by animateColorAsState(
-        targetValue = ambientPalette.secondary,
-        animationSpec = tween(durationMillis = 1050, easing = FastOutSlowInEasing),
-        label = "home_ambient_secondary"
-    )
-
     LaunchedEffect(registeredProviderCount) {
         if (homeCatalog == null) isLoading = true
         val fetched = app.extensionManager.getAggregatedHomeCatalog()
@@ -169,36 +158,8 @@ fun HomeScreen(
             .fillMaxSize()
             .background(StreamXDarkBg)
     ) {
-        // Scoped ambient glow strictly to top hero zone — eliminates full-screen GPU fill-rate stalls!
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(480.dp)
-                .drawWithCache {
-                    val primaryBrush = Brush.radialGradient(
-                        colors = listOf(
-                            animatedAmbientPrimary.copy(alpha = 0.42f),
-                            animatedAmbientPrimary.copy(alpha = 0.14f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.25f, size.height * 0.40f),
-                        radius = size.width * 0.95f
-                    )
-                    val secondaryBrush = Brush.radialGradient(
-                        colors = listOf(
-                            animatedAmbientSecondary.copy(alpha = 0.34f),
-                            animatedAmbientSecondary.copy(alpha = 0.10f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.80f, size.height * 0.52f),
-                        radius = size.width * 0.85f
-                    )
-                    onDrawBehind {
-                        drawRect(brush = primaryBrush)
-                        drawRect(brush = secondaryBrush)
-                    }
-                }
-        )
+        // Isolated composable owns the color animations -> 0 HomeScreen recompositions per frame!
+        HomeAmbientBackdrop(palette = ambientPalette)
 
         Column(
             modifier = Modifier
@@ -265,7 +226,7 @@ fun HomeScreen(
                             item(key = "hero_$tabIndex") {
                                 FeaturedHeroSection(
                                     items = heroItems,
-                                    accentColor = animatedAmbientPrimary,
+                                    accentColor = ambientPalette.primary,
                                     isActive = isActive,
                                     onActivePosterChanged = { url -> activeHeroPosterUrl = url },
                                     isBookmarked = { id -> bookmarkedIds.contains(id) },
@@ -881,4 +842,41 @@ private fun FeaturedHeroSection(
             }
         }
     }
+}
+
+@Composable
+private fun HomeAmbientBackdrop(palette: AmbientPalette) {
+    val animatedPrimary = animateColorAsState(
+        targetValue = palette.primary,
+        animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+        label = "home_ambient_primary"
+    )
+    val animatedSecondary = animateColorAsState(
+        targetValue = palette.secondary,
+        animationSpec = tween(durationMillis = 1050, easing = FastOutSlowInEasing),
+        label = "home_ambient_secondary"
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(480.dp)
+            .drawWithCache {
+                val p = animatedPrimary.value
+                val s = animatedSecondary.value
+                val primaryBrush = Brush.radialGradient(
+                    colors = listOf(p.copy(alpha = 0.42f), p.copy(alpha = 0.14f), Color.Transparent),
+                    center = Offset(size.width * 0.25f, size.height * 0.40f),
+                    radius = size.width * 0.95f
+                )
+                val secondaryBrush = Brush.radialGradient(
+                    colors = listOf(s.copy(alpha = 0.34f), s.copy(alpha = 0.10f), Color.Transparent),
+                    center = Offset(size.width * 0.80f, size.height * 0.52f),
+                    radius = size.width * 0.85f
+                )
+                onDrawBehind {
+                    drawRect(brush = primaryBrush)
+                    drawRect(brush = secondaryBrush)
+                }
+            }
+    )
 }

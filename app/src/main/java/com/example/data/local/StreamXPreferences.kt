@@ -47,7 +47,7 @@ class StreamXPreferences(private val context: Context) {
     val audioPreference: Flow<String> =
         context.dataStore.data.map { it[KEY_AUDIO_PREFERENCE] ?: AudioPreference.AUTOMATIC.name }
     val downloadThreads: Flow<Int> =
-        context.dataStore.data.map { (it[KEY_DOWNLOAD_THREADS] ?: 4).coerceIn(1, 8) }
+        context.dataStore.data.map { (it[KEY_DOWNLOAD_THREADS] ?: 6).coerceIn(1, 8) }
     val highRefreshRate: Flow<Boolean> =
         context.dataStore.data.map { it[KEY_HIGH_REFRESH_RATE] ?: true }
     val hapticsEnabled: Flow<Boolean> =

@@ -49,6 +49,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -275,6 +280,11 @@ fun StreamXPillNavigationBar(
                                 scaleX = s
                                 scaleY = s
                                 alpha = 0.56f + proximity * 0.44f
+                            }
+                            .semantics {
+                                contentDescription = spec.tab.title
+                                role = Role.Tab
+                                selected = (activeIndex == index)
                             }
                             .testTag("pill_tab_${spec.tab.route}"),
                         horizontalAlignment = Alignment.CenterHorizontally,

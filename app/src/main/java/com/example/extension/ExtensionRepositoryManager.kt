@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
@@ -104,7 +105,7 @@ class ExtensionRepositoryManager(
     private fun statusOf(providerId: String): ProviderStatus? = _providerStatuses.value[providerId]
 
     private fun setStatus(status: ProviderStatus) {
-        _providerStatuses.value = _providerStatuses.value + (status.providerId to status)
+        _providerStatuses.update { it + (status.providerId to status) }
     }
 
     private fun registerProvider(provider: ContentProviderPlugin, message: String) {

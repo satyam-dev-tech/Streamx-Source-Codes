@@ -40,12 +40,15 @@ import java.io.RandomAccessFile
 import java.net.URI
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import kotlin.random.Random
 
 /**
  * Live telemetry for an active download, kept in memory to avoid thrashing Room DB at high frame rates.
@@ -87,16 +90,14 @@ private data class HlsSegment(
 )
 
 /**
- * Resilient offline download manager for movies & episodes:
- * - Deterministic short SHA-256 filenames (`dl_<16-hex>`) eliminate `ENAMETOOLONG` crashes on long
- *   CloudStream `.cs3` URL IDs.
- * - Backed by `DownloadForegroundService` (dataSync + WakeLock + WifiLock + live notification)
- *   so downloads keep running when leaving the app or swiping it away from Recents.
- * - Shared `AtomicLong` `totalBytesRef` + byte-by-byte HLS streaming progress ensure smooth,
- *   accurate live percentages for progressive MP4/MKV and HLS `.m3u8` downloads.
- * - Parallel HTTP Range segmentation with 3x segment retry AND automatic fallback to single-stream
- *   HTTP/1.1 download if a CDN rejects/throttles parallel Range connections.
- * - Captures and exposes exact failure reasons (`failureReasons`) for transparent UI debugging.
+ * Stabilized, high-throughput offline download manager for movies & episodes:
+ * - Deterministic short SHA-256 filenames (`dl_<16-hex>`) eliminate `ENAMETOOLONG` crashes.
+ * - Backed by `DownloadForegroundService` (dataSync + WakeLock + WifiLock + live notification).
+ * - Dynamic work-stealing chunk queue (`4–8 MB` chunks, up to 8 concurrent HTTP/1.1 workers) with
+ *   512 KB write coalescing buffers, 6x exponential backoff retries, and zero-loss adaptive fallback
+ *   when CDNs throttle (`429`/`503`) or blip.
+ * - Continuous sliding-window HLS (`.m3u8`) pipeline with zero batch head-of-line stalling.
+ * - 2.5-second rolling speed window for smooth, accurate speed & ETA readouts.
  */
 class DownloadManager(
     private val context: Context,
@@ -107,12 +108,17 @@ class DownloadManager(
 ) {
     companion object {
         private const val TAG = "StreamXDownload"
-        private const val IO_BUFFER_BYTES = 256 * 1024                // 256 KB per stream
-        private const val MIN_PARALLEL_BYTES = 2L * 1024L * 1024L     // 2 MB threshold for multi-segment
-        private const val DB_FLUSH_INTERVAL_MS = 1000L
+        private const val IO_BUFFER_BYTES = 512 * 1024                // 512 KB coalesced I/O buffer
+        private const val STREAM_READ_BYTES = 128 * 1024              // 128 KB socket read buffer
+        private const val MIN_PARALLEL_BYTES = 2L * 1024L * 1024L     // 2 MB threshold for multi-chunk
+        private const val SMALL_CHUNK_BYTES = 4L * 1024L * 1024L      // 4 MB chunks (files <= 512 MB)
+        private const val LARGE_CHUNK_BYTES = 8L * 1024L * 1024L      // 8 MB chunks (files > 512 MB)
+        private const val MAX_CHUNKS = 512
+        private const val DB_FLUSH_INTERVAL_MS = 1500L
         private const val METRICS_INTERVAL_MS = 350L
+        private const val SPEED_WINDOW_MS = 2500L
         private const val MAX_THREADS = 8
-        private const val DEFAULT_THREADS = 4
+        private const val DEFAULT_THREADS = 6
         private const val DEFAULT_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
@@ -459,45 +465,55 @@ class DownloadManager(
     }
 
     private fun probeServer(url: String, headers: Map<String, String>): Triple<Long, Boolean, String> {
+        var headLength = -1L
+        var headCt = ""
+        var headAcceptsRanges = false
+
         // 1. Try lightweight HEAD request first.
         try {
             val headReq = applyHeaders(Request.Builder().url(url).head(), headers).build()
             client.newCall(headReq).execute().use { resp ->
                 if (resp.isSuccessful) {
-                    val length = resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L } ?: -1L
-                    val acceptsRanges = resp.header("Accept-Ranges")
+                    headLength = resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L } ?: -1L
+                    headAcceptsRanges = resp.header("Accept-Ranges")
                         ?.contains("bytes", ignoreCase = true) == true
-                    val ct = resp.header("Content-Type").orEmpty()
-                    if (length > 0L || ct.contains("mpegurl", true)) {
-                        return Triple(length, acceptsRanges, ct)
+                    headCt = resp.header("Content-Type").orEmpty()
+                    if (headCt.contains("mpegurl", true)) {
+                        return Triple(headLength, headAcceptsRanges, headCt)
+                    }
+                    // Only skip GET Range probe when HEAD confirms BOTH length AND Range support.
+                    if (headLength > 0L && headAcceptsRanges) {
+                        return Triple(headLength, true, headCt)
                     }
                 }
             }
         } catch (_: Exception) {
         }
 
-        // 2. Fallback: GET single byte probe (works on servers that block HEAD).
+        // 2. Verify real HTTP 206 Range support with a 1-byte GET probe (unlocks parallel speed on CDNs
+        // that omit Accept-Ranges on HEAD or block HEAD entirely).
         return try {
             val rangeReq = applyHeaders(
                 Request.Builder().url(url).header("Range", "bytes=0-0"),
                 headers
             ).build()
             client.newCall(rangeReq).execute().use { resp ->
-                val ct = resp.header("Content-Type").orEmpty()
+                val ct = resp.header("Content-Type").orEmpty().ifBlank { headCt }
                 when (resp.code) {
                     206 -> {
                         val total = parseTotalFromContentRange(resp.header("Content-Range"))
+                            .takeIf { it > 0L } ?: headLength
                         Triple(total, total > 0L, ct)
                     }
                     200 -> {
-                        val total = resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L } ?: -1L
+                        val total = resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L } ?: headLength
                         Triple(total, false, ct)
                     }
-                    else -> Triple(-1L, false, ct)
+                    else -> Triple(headLength, headAcceptsRanges, ct)
                 }
             }
         } catch (_: Exception) {
-            Triple(-1L, false, "")
+            Triple(headLength, headAcceptsRanges, headCt)
         }
     }
 
@@ -516,7 +532,7 @@ class DownloadManager(
 
         try {
             getDownloadsDir().mkdirs()
-            val desiredThreads = resolveThreadCount()
+            val desiredThreads = resolveThreadCount().coerceIn(1, MAX_THREADS)
 
             if (isHlsUrl(url, format)) {
                 val hlsTarget = File(getDownloadsDir(), "${downloadId}.ts")
@@ -527,7 +543,7 @@ class DownloadManager(
                     tempFile = tempFile,
                     baseEntity = baseEntity.copy(localFilePath = hlsTarget.absolutePath),
                     headers = headers,
-                    threadCount = desiredThreads.coerceAtMost(4),
+                    threadCount = desiredThreads,
                     downloadedCounter = downloadedCounter,
                     totalBytesRef = totalBytesRef
                 )
@@ -551,7 +567,7 @@ class DownloadManager(
                     tempFile = tempFile,
                     baseEntity = baseEntity.copy(localFilePath = hlsTarget.absolutePath),
                     headers = headers,
-                    threadCount = desiredThreads.coerceAtMost(4),
+                    threadCount = desiredThreads,
                     downloadedCounter = downloadedCounter,
                     totalBytesRef = totalBytesRef
                 )
@@ -567,6 +583,16 @@ class DownloadManager(
 
             if (probedLength > 0L) {
                 totalBytesRef.set(probedLength)
+                val availableBytes = runCatching { StatFs(getDownloadsDir().absolutePath).availableBytes }
+                    .getOrDefault(Long.MAX_VALUE)
+                val safetyMargin = 64L * 1024L * 1024L // 64 MB buffer
+                val alreadyOnDisk = if (tempFile.exists()) tempFile.length() else 0L
+                val neededBytes = (probedLength - alreadyOnDisk).coerceAtLeast(0L) + safetyMargin
+                if (availableBytes < neededBytes) {
+                    val needMb = neededBytes / (1024L * 1024L)
+                    val availMb = availableBytes / (1024L * 1024L)
+                    throw IllegalStateException("Insufficient storage (need ${needMb} MB, ${availMb} MB free)")
+                }
             }
             val useParallel = supportsRanges && probedLength >= MIN_PARALLEL_BYTES && desiredThreads > 1
 
@@ -580,7 +606,7 @@ class DownloadManager(
                         metaFile = metaFile,
                         baseEntity = baseEntity,
                         probedLength = probedLength,
-                        desiredThreads = desiredThreads.coerceAtMost(4),
+                        desiredThreads = desiredThreads,
                         downloadedCounter = downloadedCounter,
                         totalBytesRef = totalBytesRef,
                         headers = headers
@@ -596,7 +622,13 @@ class DownloadManager(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (parallelErr: Exception) {
-                    Log.w(TAG, "[$downloadId] Parallel failed (${parallelErr.message}); falling back to single-stream")
+                    val isRangeRejected = parallelErr.message?.startsWith("RANGE_UNSUPPORTED") == true
+                    val progressSoFar = downloadedCounter.get()
+                    // Preserve already-downloaded bytes on transient failures so Retry resumes cleanly.
+                    if (!isRangeRejected && progressSoFar >= 2L * 1024L * 1024L) {
+                        throw parallelErr
+                    }
+                    Log.w(TAG, "[$downloadId] Parallel rejected/failed early (${parallelErr.message}); falling back to single-stream")
                     runCatching { metaFile.delete() }
                     runCatching { tempFile.delete() }
                     downloadedCounter.set(0L)
@@ -624,7 +656,7 @@ class DownloadManager(
                     tempFile = tempFile,
                     baseEntity = baseEntity.copy(localFilePath = hlsTarget.absolutePath),
                     headers = headers,
-                    threadCount = desiredThreads.coerceAtMost(4),
+                    threadCount = desiredThreads,
                     downloadedCounter = downloadedCounter,
                     totalBytesRef = totalBytesRef
                 )
@@ -695,6 +727,12 @@ class DownloadManager(
         val initialDone = segments.sumOf { it.downloaded }
         downloadedCounter.set(initialDone)
 
+        val pendingSegments = ConcurrentLinkedQueue<DownloadSegment>()
+        segments.filter { !it.isComplete }.forEach { pendingSegments.add(it) }
+        val workerCount = desiredThreads.coerceIn(1, MAX_THREADS).coerceAtMost(pendingSegments.size.coerceAtLeast(1))
+        val activeWorkers = AtomicInteger(workerCount)
+        val throttleUntilMs = AtomicLong(0L)
+
         RandomAccessFile(tempFile, "rw").use { raf ->
             if (raf.length() != probedLength) raf.setLength(probedLength)
         }
@@ -703,7 +741,7 @@ class DownloadManager(
             downloadId = downloadId,
             baseEntity = baseEntity,
             totalBytesRef = totalBytesRef,
-            activeConnections = desiredThreads,
+            activeConnectionsRef = activeWorkers,
             downloadedCounter = downloadedCounter,
             metaFile = metaFile,
             url = url,
@@ -714,11 +752,28 @@ class DownloadManager(
             val fileChannel = RandomAccessFile(tempFile, "rw").channel
             fileChannel.use { channel ->
                 coroutineScope {
-                    segments.filter { !it.isComplete }.map { segment ->
+                    val workers = (0 until workerCount).map {
                         async(Dispatchers.IO) {
-                            downloadSegmentWithRetry(url, segment, channel, downloadedCounter, headers)
+                            // Reusable 512 KB coalescing buffer per worker eliminates tiny pwrite64 syscalls.
+                            val writeBuf = ByteArray(IO_BUFFER_BYTES)
+                            val readBuf = ByteArray(STREAM_READ_BYTES)
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val seg = pendingSegments.poll() ?: break
+                                downloadSegmentWithRetry(
+                                    url = url,
+                                    segment = seg,
+                                    channel = channel,
+                                    downloadedCounter = downloadedCounter,
+                                    headers = headers,
+                                    readBuffer = readBuf,
+                                    writeBuffer = writeBuf,
+                                    throttleUntilMs = throttleUntilMs
+                                )
+                            }
                         }
-                    }.awaitAll()
+                    }
+                    workers.awaitAll()
                 }
             }
         } finally {
@@ -759,8 +814,10 @@ class DownloadManager(
     ): Boolean {
         var lastError: Exception? = null
         var useMinimalHeaders = false
+        val maxAttempts = 6
+        val activeConn = AtomicInteger(1)
 
-        for (attempt in 1..3) {
+        for (attempt in 1..maxAttempts) {
             currentCoroutineContext().ensureActive()
             val knownTotal = totalBytesRef.get()
             val existingBytes = if (tempFile.exists()) tempFile.length() else 0L
@@ -776,7 +833,7 @@ class DownloadManager(
                 downloadId = downloadId,
                 baseEntity = baseEntity,
                 totalBytesRef = totalBytesRef,
-                activeConnections = 1,
+                activeConnectionsRef = activeConn,
                 downloadedCounter = downloadedCounter,
                 metaFile = null,
                 url = url,
@@ -812,7 +869,6 @@ class DownloadManager(
                         }
                     }
 
-                    // Publish total size immediately so the UI updates from "Starting…" to live % right away.
                     val nowTotal = totalBytesRef.get().coerceAtLeast(0L)
                     val nowDone = downloadedCounter.get()
                     updateMetricsAndSummary(
@@ -828,7 +884,7 @@ class DownloadManager(
                     )
 
                     val inputStream = body.byteStream()
-                    val buffer = ByteArray(IO_BUFFER_BYTES)
+                    val buffer = ByteArray(STREAM_READ_BYTES)
                     val firstRead = inputStream.read(buffer)
                     if (firstRead <= 0) throw IllegalStateException("Empty stream body")
 
@@ -876,11 +932,14 @@ class DownloadManager(
             } catch (e: Exception) {
                 reporterJob.cancel()
                 lastError = e
-                Log.w(TAG, "[$downloadId] Single-stream attempt $attempt failed: ${e.message}")
-                if (attempt < 3) delay(500L * attempt)
+                Log.w(TAG, "[$downloadId] Single-stream attempt $attempt/$maxAttempts failed: ${e.message}")
+                if (attempt < maxAttempts) {
+                    val backoffMs = (600L * (1L shl (attempt - 1).coerceAtMost(3))).coerceAtMost(5000L)
+                    delay(backoffMs + Random.nextLong(0L, 400L))
+                }
             }
         }
-        throw lastError ?: IllegalStateException("Download failed after 3 attempts")
+        throw lastError ?: IllegalStateException("Download failed after $maxAttempts attempts")
     }
 
     private fun finalizeFile(tempFile: File, targetFile: File, metaFile: File) {
@@ -923,26 +982,33 @@ class DownloadManager(
     private fun fetchBytesWithRetry(
         url: String,
         headers: Map<String, String>,
-        retries: Int = 3,
+        retries: Int = 6,
         onBytesRead: ((Long) -> Unit)? = null
     ): ByteArray {
         var lastErr: Exception? = null
         repeat(retries) { attempt ->
+            if (Thread.currentThread().isInterrupted) {
+                throw InterruptedException("Download cancelled")
+            }
             var readSoFar = 0L
             try {
+                val useMinimal = attempt >= retries - 2 && headers.isNotEmpty()
                 val req = applyHeaders(
                     Request.Builder().url(url),
                     headers,
-                    minimal = attempt == retries - 1 && headers.isNotEmpty()
+                    minimal = useMinimal
                 ).build()
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
                     val body = resp.body ?: throw IllegalStateException("Empty segment body")
                     val stream = body.byteStream()
-                    val out = java.io.ByteArrayOutputStream()
-                    val buf = ByteArray(64 * 1024)
+                    val out = java.io.ByteArrayOutputStream(64 * 1024)
+                    val buf = ByteArray(STREAM_READ_BYTES)
                     var read: Int
                     while (stream.read(buf).also { read = it } != -1) {
+                        if (Thread.currentThread().isInterrupted) {
+                            throw InterruptedException("Download cancelled")
+                        }
                         out.write(buf, 0, read)
                         val delta = read.toLong()
                         readSoFar += delta
@@ -950,11 +1016,17 @@ class DownloadManager(
                     }
                     return out.toByteArray()
                 }
+            } catch (e: InterruptedException) {
+                if (readSoFar > 0L) onBytesRead?.invoke(-readSoFar)
+                throw e
             } catch (e: Exception) {
                 // Roll back partially counted bytes before retrying this segment.
                 if (readSoFar > 0L) onBytesRead?.invoke(-readSoFar)
                 lastErr = e
-                if (attempt < retries - 1) Thread.sleep(300L * (attempt + 1))
+                if (attempt < retries - 1) {
+                    val backoff = (350L * (1L shl attempt.coerceAtMost(3))).coerceAtMost(4000L)
+                    Thread.sleep(backoff + Random.nextLong(0L, 250L))
+                }
             }
         }
         throw lastErr ?: IllegalStateException("Failed to fetch segment")
@@ -985,6 +1057,11 @@ class DownloadManager(
         return cipher.doFinal(data)
     }
 
+    /**
+     * Continuous sliding-window HLS downloader:
+     * Workers immediately grab the next segment without waiting for slower batch peers,
+     * eliminating batch head-of-line stalls while keeping RAM bounded by `concurrency * 2`.
+     */
     private suspend fun performHlsDownload(
         downloadId: String,
         playlistUrl: String,
@@ -1074,13 +1151,15 @@ class DownloadManager(
 
         val totalSegs = segments.size
         val keyCache = ConcurrentHashMap<String, ByteArray>()
-        val batchSize = threadCount.coerceIn(1, 4)
+        val workerCount = threadCount.coerceIn(1, MAX_THREADS).coerceAtMost(totalSegs)
+        val maxInFlight = (workerCount * 2).coerceAtLeast(4)
+        val activeWorkers = AtomicInteger(workerCount)
 
         val reporterJob = coroutineScope.launchReporter(
             downloadId = downloadId,
             baseEntity = baseEntity,
             totalBytesRef = totalBytesRef,
-            activeConnections = batchSize,
+            activeConnectionsRef = activeWorkers,
             downloadedCounter = downloadedCounter,
             metaFile = null,
             url = playlistUrl,
@@ -1104,13 +1183,25 @@ class DownloadManager(
                     out.write(initBytes)
                 }
 
-                var idx = 0
-                while (idx < totalSegs) {
-                    currentCoroutineContext().ensureActive()
-                    val batch = segments.subList(idx, (idx + batchSize).coerceAtMost(totalSegs))
-                    val batchData = coroutineScope {
-                        batch.map { seg ->
-                            async(Dispatchers.IO) {
+                val nextToFetch = AtomicInteger(0)
+                val nextToWrite = AtomicInteger(0)
+                val readyBuffers = ConcurrentHashMap<Int, ByteArray>()
+
+                coroutineScope {
+                    val workerJobs = (0 until workerCount).map {
+                        async(Dispatchers.IO) {
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val index = nextToFetch.getAndIncrement()
+                                if (index >= totalSegs) break
+
+                                // Backpressure: keep memory bounded if an earlier segment is slower.
+                                while (index - nextToWrite.get() >= maxInFlight) {
+                                    currentCoroutineContext().ensureActive()
+                                    delay(35L)
+                                }
+
+                                val seg = segments[index]
                                 val raw = fetchBytesWithRetry(seg.url, headers) { delta ->
                                     downloadedCounter.updateAndGet { cur -> (cur + delta).coerceAtLeast(0L) }
                                 }
@@ -1122,21 +1213,36 @@ class DownloadManager(
                                 } else {
                                     raw
                                 }
+
+                                readyBuffers[index] = decrypted
                                 val doneCount = completedSegs.incrementAndGet()
                                 val segBytesTotal = completedSegBytes.addAndGet(decrypted.size.toLong())
                                 if (doneCount > 0) {
-                                    val estimate = ((segBytesTotal * totalSegs) / doneCount).coerceAtLeast(downloadedCounter.get())
+                                    val estimate = ((segBytesTotal * totalSegs) / doneCount)
+                                        .coerceAtLeast(downloadedCounter.get())
                                     totalBytesRef.set(estimate)
                                 }
-                                decrypted
                             }
-                        }.awaitAll()
+                        }
                     }
 
-                    for (chunk in batchData) {
-                        out.write(chunk)
+                    val writerJob = launch(Dispatchers.IO) {
+                        var writeIdx = 0
+                        while (writeIdx < totalSegs) {
+                            currentCoroutineContext().ensureActive()
+                            val chunk = readyBuffers.remove(writeIdx)
+                            if (chunk != null) {
+                                out.write(chunk)
+                                writeIdx++
+                                nextToWrite.set(writeIdx)
+                            } else {
+                                delay(25L)
+                            }
+                        }
                     }
-                    idx += batchSize
+
+                    workerJobs.awaitAll()
+                    writerJob.join()
                 }
                 out.flush()
             }
@@ -1166,20 +1272,45 @@ class DownloadManager(
         segment: DownloadSegment,
         channel: java.nio.channels.FileChannel,
         downloadedCounter: AtomicLong,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        readBuffer: ByteArray,
+        writeBuffer: ByteArray,
+        throttleUntilMs: AtomicLong
     ) {
         var lastErr: Exception? = null
-        repeat(3) { attempt ->
+        val maxAttempts = 6
+        repeat(maxAttempts) { attempt ->
             currentCoroutineContext().ensureActive()
+            val waitUntil = throttleUntilMs.get()
+            val now = System.currentTimeMillis()
+            if (waitUntil > now) {
+                delay((waitUntil - now).coerceAtMost(4000L))
+            }
             try {
-                downloadSegment(url, segment, channel, downloadedCounter, headers)
+                downloadSegment(
+                    url = url,
+                    segment = segment,
+                    channel = channel,
+                    downloadedCounter = downloadedCounter,
+                    headers = headers,
+                    readBuffer = readBuffer,
+                    writeBuffer = writeBuffer,
+                    useMinimalHeaders = attempt >= maxAttempts - 2 && headers.isNotEmpty(),
+                    throttleUntilMs = throttleUntilMs
+                )
                 if (segment.isComplete) return
                 throw IllegalStateException("Segment ${segment.index} ended early at ${segment.current}/${segment.end}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (e.message?.startsWith("RANGE_UNSUPPORTED") == true) {
+                    throw e
+                }
                 lastErr = e
-                if (attempt < 2) delay(350L * (attempt + 1))
+                if (attempt < maxAttempts - 1) {
+                    val backoff = (400L * (1L shl attempt.coerceAtMost(3))).coerceAtMost(5000L)
+                    delay(backoff + Random.nextLong(0L, 350L))
+                }
             }
         }
         throw lastErr ?: IllegalStateException("Segment ${segment.index} failed")
@@ -1190,38 +1321,81 @@ class DownloadManager(
         segment: DownloadSegment,
         channel: java.nio.channels.FileChannel,
         downloadedCounter: AtomicLong,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        readBuffer: ByteArray,
+        writeBuffer: ByteArray,
+        useMinimalHeaders: Boolean,
+        throttleUntilMs: AtomicLong
     ) {
         val request = applyHeaders(
             Request.Builder().url(url).header("Range", "bytes=${segment.current}-${segment.end}"),
-            headers
+            headers,
+            minimal = useMinimalHeaders
         ).build()
 
         client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful && response.code != 206) {
-                throw IllegalStateException("Segment ${segment.index} failed with HTTP ${response.code}")
+            val code = response.code
+            if (code == 200) {
+                // Server ignored Range header and returned the entire file.
+                throw IllegalStateException("RANGE_UNSUPPORTED: Server returned HTTP 200 instead of 206")
+            }
+            if (code == 416) {
+                if (segment.current <= segment.start) {
+                    throw IllegalStateException("RANGE_UNSUPPORTED: Server returned HTTP 416")
+                }
+                throw IllegalStateException("Segment ${segment.index} HTTP 416")
+            }
+            if (code == 429 || code == 503) {
+                val backoffMs = 1500L + Random.nextLong(0L, 1500L)
+                throttleUntilMs.updateAndGet { cur -> maxOf(cur, System.currentTimeMillis() + backoffMs) }
+                throw IllegalStateException("Rate limited HTTP $code")
+            }
+            if (!response.isSuccessful && code != 206) {
+                throw IllegalStateException("Segment ${segment.index} failed with HTTP $code")
             }
             val body = response.body ?: throw IllegalStateException("Segment ${segment.index} empty body")
             val input = body.byteStream()
-            val buffer = ByteArray(IO_BUFFER_BYTES)
-            val byteBuffer = ByteBuffer.wrap(buffer)
 
-            while (segment.current <= segment.end) {
-                currentCoroutineContext().ensureActive()
-                val remaining = (segment.end - segment.current + 1L).coerceAtMost(buffer.size.toLong()).toInt()
-                val read = input.read(buffer, 0, remaining)
-                if (read == -1) break
+            // Coalesce small socket packets into 512 KB sequential writes to avoid flash thrashing.
+            var bufferedBytes = 0
+            var bufferStartOffset = segment.current
 
-                byteBuffer.position(0)
-                byteBuffer.limit(read)
-                var writeOffset = segment.current
-                while (byteBuffer.hasRemaining()) {
-                    val written = channel.write(byteBuffer, writeOffset)
-                    writeOffset += written
+            fun flushBuffered() {
+                if (bufferedBytes <= 0) return
+                val byteBuf = ByteBuffer.wrap(writeBuffer, 0, bufferedBytes)
+                var writeOffset = bufferStartOffset
+                while (byteBuf.hasRemaining()) {
+                    writeOffset += channel.write(byteBuf, writeOffset)
                 }
+                segment.current = bufferStartOffset + bufferedBytes
+                downloadedCounter.addAndGet(bufferedBytes.toLong())
+                bufferStartOffset = segment.current
+                bufferedBytes = 0
+            }
 
-                segment.current += read
-                downloadedCounter.addAndGet(read.toLong())
+            try {
+                var virtualPos = segment.current
+                while (virtualPos <= segment.end) {
+                    currentCoroutineContext().ensureActive()
+                    val remaining = (segment.end - virtualPos + 1L)
+                        .coerceAtMost(readBuffer.size.toLong())
+                        .coerceAtMost((writeBuffer.size - bufferedBytes).toLong())
+                        .toInt()
+                    val read = input.read(readBuffer, 0, remaining)
+                    if (read == -1) break
+
+                    System.arraycopy(readBuffer, 0, writeBuffer, bufferedBytes, read)
+                    bufferedBytes += read
+                    virtualPos += read
+
+                    if (bufferedBytes >= writeBuffer.size) {
+                        flushBuffered()
+                    }
+                }
+                flushBuffered()
+            } catch (t: Throwable) {
+                runCatching { flushBuffered() }
+                throw t
             }
         }
     }
@@ -1230,30 +1404,32 @@ class DownloadManager(
         downloadId: String,
         baseEntity: DownloadEntity,
         totalBytesRef: AtomicLong,
-        activeConnections: Int,
+        activeConnectionsRef: AtomicInteger,
         downloadedCounter: AtomicLong,
         metaFile: File?,
         url: String,
         segments: List<DownloadSegment>?,
         progressOverride: (() -> Float)? = null
     ): Job = launch(Dispatchers.IO) {
-        var lastSampleTime = System.currentTimeMillis()
-        var lastSampleBytes = downloadedCounter.get()
-        var lastDbFlush = lastSampleTime
-        var smoothedSpeed = 0.0
+        val samples = ArrayDeque<Pair<Long, Long>>() // (timestampMs, downloadedBytes)
+        val startNow = System.currentTimeMillis()
+        samples.addLast(startNow to downloadedCounter.get())
+        var lastDbFlush = startNow
 
         while (isActive) {
             delay(METRICS_INTERVAL_MS)
             val now = System.currentTimeMillis()
             val currentBytes = downloadedCounter.get()
             val totalBytes = totalBytesRef.get().coerceAtLeast(0L)
-            val elapsedMs = (now - lastSampleTime).coerceAtLeast(1L)
-            val deltaBytes = (currentBytes - lastSampleBytes).coerceAtLeast(0L)
-            val instantSpeed = (deltaBytes * 1000.0) / elapsedMs
-            smoothedSpeed = if (smoothedSpeed == 0.0) instantSpeed else (smoothedSpeed * 0.65 + instantSpeed * 0.35)
 
-            lastSampleTime = now
-            lastSampleBytes = currentBytes
+            samples.addLast(now to currentBytes)
+            while (samples.size > 2 && now - samples.first().first > SPEED_WINDOW_MS) {
+                samples.removeFirst()
+            }
+            val oldest = samples.first()
+            val windowMs = (now - oldest.first).coerceAtLeast(1L)
+            val windowBytes = (currentBytes - oldest.second).coerceAtLeast(0L)
+            val rollingSpeed = (windowBytes * 1000.0) / windowMs
 
             val progress = when {
                 progressOverride != null -> {
@@ -1263,8 +1439,8 @@ class DownloadManager(
                 totalBytes > 0L -> (currentBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f)
                 else -> 0f
             }
-            val etaSeconds = if (totalBytes > 0L && smoothedSpeed > 1.0) {
-                ((totalBytes - currentBytes).coerceAtLeast(0L) / smoothedSpeed).toLong()
+            val etaSeconds = if (totalBytes > 0L && rollingSpeed > 1.0) {
+                ((totalBytes - currentBytes).coerceAtLeast(0L) / rollingSpeed).toLong()
             } else {
                 -1L
             }
@@ -1272,9 +1448,9 @@ class DownloadManager(
             updateMetricsAndSummary(
                 downloadId,
                 DownloadMetrics(
-                    bytesPerSecond = smoothedSpeed.toLong(),
+                    bytesPerSecond = rollingSpeed.toLong(),
                     etaSeconds = etaSeconds,
-                    activeConnections = activeConnections,
+                    activeConnections = activeConnectionsRef.get().coerceAtLeast(1),
                     downloadedBytes = currentBytes,
                     totalBytes = totalBytes,
                     progress = progress
@@ -1328,12 +1504,20 @@ class DownloadManager(
             }
         }
 
-        val count = threadCount.coerceIn(1, MAX_THREADS)
-        val chunkSize = totalBytes / count
-        val segments = (0 until count).map { i ->
-            val start = i * chunkSize
-            val end = if (i == count - 1) totalBytes - 1L else ((i + 1) * chunkSize) - 1L
-            DownloadSegment(index = i, start = start, current = start, end = end)
+        // Dynamic work-stealing chunks (4 MB for <=512 MB, 8 MB for larger files, capped at 512 chunks).
+        val baseChunk = if (totalBytes <= 512L * 1024L * 1024L) SMALL_CHUNK_BYTES else LARGE_CHUNK_BYTES
+        val minChunksForParallel = threadCount.coerceIn(1, MAX_THREADS)
+        val chunkCount = (totalBytes / baseChunk).toInt()
+            .coerceIn(minChunksForParallel, MAX_CHUNKS)
+        val chunkSize = (totalBytes + chunkCount - 1L) / chunkCount
+
+        val segments = mutableListOf<DownloadSegment>()
+        var offset = 0L
+        var index = 0
+        while (offset < totalBytes) {
+            val end = (offset + chunkSize - 1L).coerceAtMost(totalBytes - 1L)
+            segments.add(DownloadSegment(index = index++, start = offset, current = offset, end = end))
+            offset = end + 1L
         }
         saveSegmentsMeta(metaFile, url, totalBytes, segments)
         return segments
@@ -1360,7 +1544,12 @@ class DownloadManager(
                 .put("url", url)
                 .put("totalBytes", totalBytes)
                 .put("segments", arr)
-            metaFile.writeText(root.toString())
+            val tmpMeta = File(metaFile.parentFile, "${metaFile.name}.tmp")
+            tmpMeta.writeText(root.toString())
+            if (!tmpMeta.renameTo(metaFile)) {
+                metaFile.writeText(root.toString())
+                tmpMeta.delete()
+            }
         } catch (_: Exception) {
         }
     }

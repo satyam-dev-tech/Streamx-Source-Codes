@@ -220,7 +220,7 @@ fun MediaPosterCard(
         isFocused -> 1.06f
         else -> 1.0f
     }
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = targetScale,
         animationSpec = IosMotion.PressSpring,
         label = "poster_scale"
@@ -239,8 +239,9 @@ fun MediaPosterCard(
             .then(widthModifier)
             .zIndex(if (isFocused) 10f else 0f)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
             }
             .onFocusChanged { isFocused = it.isFocused }
             .focusable(interactionSource = interactionSource)
@@ -300,11 +301,18 @@ fun MediaPosterCard(
                     }
                 }
             } else {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
+                val context = LocalContext.current
+                val imageRequest = remember(context, displayImage) {
+                    ImageRequest.Builder(context)
                         .data(displayImage)
-                        .crossfade(true)
-                        .build(),
+                        .size(320, 480)
+                        .memoryCacheKey(displayImage)
+                        .diskCacheKey(displayImage)
+                        .crossfade(160)
+                        .build()
+                }
+                AsyncImage(
+                    model = imageRequest,
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

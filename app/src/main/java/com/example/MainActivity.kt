@@ -254,8 +254,13 @@ fun StreamXMainApp() {
     var transitionType by remember { mutableStateOf(NavTransitionType.TAB) }
 
     val currentScreen = screenStack.lastOrNull() ?: StreamXScreen.Home
+    val lastNavMsRef = remember { longArrayOf(0L) }
 
     fun navigateTo(screen: StreamXScreen) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (screenStack.lastOrNull() == screen) return
+        if (now - lastNavMsRef[0] < 180L && screen !is StreamXScreen.Player) return
+        lastNavMsRef[0] = now
         transitionType = if (screen is StreamXScreen.Player) {
             NavTransitionType.MODAL_OPEN
         } else {
@@ -410,7 +415,7 @@ fun StreamXMainApp() {
 
                 var rawEdgeDrag by remember(screen) { mutableFloatStateOf(0f) }
                 var isEdgeDragging by remember(screen) { mutableStateOf(false) }
-                val edgeDragOffset by androidx.compose.animation.core.animateFloatAsState(
+                val edgeDragOffsetState = androidx.compose.animation.core.animateFloatAsState(
                     targetValue = rawEdgeDrag,
                     animationSpec = if (isEdgeDragging) {
                         androidx.compose.animation.core.snap()
@@ -425,7 +430,7 @@ fun StreamXMainApp() {
                         .fillMaxSize()
                         .background(StreamXDarkBg)
                         .graphicsLayer {
-                            translationX = edgeDragOffset
+                            translationX = edgeDragOffsetState.value
                         }
                 ) {
                     when (screen) {

@@ -91,7 +91,7 @@ fun SettingsScreen(
     val autoPlayNext by app.preferences.autoPlayNext.collectAsState(initial = true)
     val subtitleLanguage by app.preferences.subtitleLanguage.collectAsState(initial = "English")
     val cellularDownloads by app.preferences.cellularDownloads.collectAsState(initial = false)
-    val downloadThreads by app.preferences.downloadThreads.collectAsState(initial = 4)
+    val downloadThreads by app.preferences.downloadThreads.collectAsState(initial = 6)
     val highRefreshRate by app.preferences.highRefreshRate.collectAsState(initial = true)
 
     val maxHz = DisplayRefreshRate.detectedMaxHz
@@ -373,15 +373,15 @@ fun SettingsScreen(
     }
 
     if (showThreadsDialog) {
-        val threadOptions = listOf("1x (Standard)", "2x (Fast)", "4x (Recommended)", "8x (Maximum)")
-        val currentLabel = threadOptions.firstOrNull { it.startsWith("${downloadThreads}x") } ?: "4x (Recommended)"
+        val threadOptions = listOf("1x (Standard)", "2x (Fast)", "4x (Balanced)", "6x (Recommended)", "8x (Maximum)")
+        val currentLabel = threadOptions.firstOrNull { it.startsWith("${downloadThreads}x") } ?: "6x (Recommended)"
         IosOptionDialog(
             title = "Parallel Download Threads",
             options = threadOptions,
             selectedOption = currentLabel,
             onDismiss = { showThreadsDialog = false },
             onSelect = { label ->
-                val count = label.substringBefore("x").toIntOrNull() ?: 4
+                val count = label.substringBefore("x").toIntOrNull() ?: 6
                 coroutineScope.launch {
                     app.preferences.setDownloadThreads(count)
                     showThreadsDialog = false

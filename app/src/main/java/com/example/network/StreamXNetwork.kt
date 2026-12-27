@@ -39,14 +39,20 @@ object StreamXNetwork {
         timeUnit = TimeUnit.MINUTES
     )
 
+    private val downloadPool = ConnectionPool(
+        maxIdleConnections = 24,
+        keepAliveDuration = 5,
+        timeUnit = TimeUnit.MINUTES
+    )
+
     private val sharedDispatcher = Dispatcher().apply {
         maxRequests = 64
         maxRequestsPerHost = 16
     }
 
     private val downloadDispatcher = Dispatcher().apply {
-        maxRequests = 32
-        maxRequestsPerHost = 16
+        maxRequests = 48
+        maxRequestsPerHost = 24
     }
 
     private val streamDispatcher = Dispatcher().apply {
@@ -134,16 +140,22 @@ object StreamXNetwork {
                 .also { _providerClient = it }
         }
 
-    /** High-throughput client tuned for resilient media downloads (HTTP/1.1 avoids CDN RST_STREAM drops). */
+    /**
+     * High-throughput isolated client tuned for stable parallel media downloads:
+     * - Dedicated [downloadPool] prevents images/metadata from evicting warm keep-alive sockets.
+     * - HTTP/1.1 avoids HTTP/2 single-TCP head-of-line blocking & CDN RST_STREAM drops.
+     * - 45s readTimeout recovers stalled half-open sockets quickly without dropping healthy links.
+     */
     val downloadClient: OkHttpClient
         get() = _downloadClient ?: synchronized(this) {
             _downloadClient ?: baseBuilder(
                 dispatcher = downloadDispatcher,
+                pool = downloadPool,
                 protocols = listOf(Protocol.HTTP_1_1)
             )
-                .connectTimeout(20, TimeUnit.SECONDS)
-                .readTimeout(90, TimeUnit.SECONDS)
-                .writeTimeout(30, TimeUnit.SECONDS)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
+                .writeTimeout(20, TimeUnit.SECONDS)
                 .build()
                 .also { _downloadClient = it }
         }
@@ -215,6 +227,7 @@ object StreamXNetwork {
         streamDiagMap.clear()
         sharedPool.evictAll()
         streamPool.evictAll()
+        downloadPool.evictAll()
         try {
             apiCache?.evictAll()
             providerCache?.evictAll()

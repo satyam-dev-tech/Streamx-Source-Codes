@@ -110,7 +110,19 @@ fun StreamXSplashOverlay(
     val exitAlpha = remember { Animatable(1f) }
     val exitScale = remember { Animatable(1f) }
 
+    val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) {
+        val animScale = runCatching {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            )
+        }.getOrDefault(1f)
+        if (animScale <= 0f) {
+            onFinished()
+            return@LaunchedEffect
+        }
         coroutineScope {
             // Phase 1: Crisp stroke draw-in
             launch {

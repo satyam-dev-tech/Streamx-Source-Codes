@@ -3,13 +3,13 @@ package com.example.ui.motion
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
+import android.util.LruCache
 import androidx.compose.ui.graphics.Color
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 data class AmbientPalette(
@@ -27,15 +27,15 @@ data class AmbientPalette(
 /**
  * Ultra-fast zero-dependency poster color extractor for dynamic homepage ambient lighting.
  * Samples a tiny 36x36 software bitmap from Coil's memory/disk cache on Dispatchers.Default
- * and caches the resulting vibrant duo-tone palette per URL.
+ * and caches the resulting vibrant duo-tone palette in a bounded LRU cache (max 128 entries).
  */
 object PosterAmbientColorExtractor {
 
-    private val cache = ConcurrentHashMap<String, AmbientPalette>()
+    private val cache = LruCache<String, AmbientPalette>(128)
 
     suspend fun extract(context: Context, imageUrl: String): AmbientPalette {
         if (imageUrl.isBlank()) return AmbientPalette.Default
-        cache[imageUrl]?.let { return it }
+        synchronized(cache) { cache.get(imageUrl) }?.let { return it }
 
         return withContext(Dispatchers.Default) {
             try {
@@ -133,7 +133,7 @@ object PosterAmbientColorExtractor {
                     Color(android.graphics.Color.HSVToColor(pHsv))
                 }
 
-                AmbientPalette(primary, secondary).also { cache[imageUrl] = it }
+                AmbientPalette(primary, secondary).also { synchronized(cache) { cache.put(imageUrl, it) } }
             } catch (_: Exception) {
                 AmbientPalette.Default
             }

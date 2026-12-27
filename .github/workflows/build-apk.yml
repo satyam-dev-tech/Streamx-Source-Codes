@@ -46,38 +46,56 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Run Deterministic Unit Tests
+        run: |
+          gradle :app:testDebugUnitTest \
+            --tests "com.example.DownloadManagerLogicTest" \
+            --tests "com.example.PlayerSeekMathTest" \
+            --tests "com.example.ExampleUnitTest" \
+            --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
+
       - name: Build Debug APK
         run: |
           gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
-          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v4.4.0-BackgroundDownloads.apk
-          ls -lh StreamX-v4.4.0-BackgroundDownloads.apk
+          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v4.5.0-ProductionOptimized.apk
+          ls -lh StreamX-v4.5.0-ProductionOptimized.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v4.4.0-BackgroundDownloads-apk
-          path: StreamX-v4.4.0-BackgroundDownloads.apk
+          name: StreamX-v4.5.0-ProductionOptimized-apk
+          path: StreamX-v4.5.0-ProductionOptimized.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v4.4.0-background-downloads"
-          SIZE=$(du -h StreamX-v4.4.0-BackgroundDownloads.apk | cut -f1)
+          TAG="v4.5.0-production-optimized"
+          SIZE=$(du -h StreamX-v4.5.0-ProductionOptimized.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v4.4.0-BackgroundDownloads.apk --clobber
+            gh release upload "$TAG" StreamX-v4.5.0-ProductionOptimized.apk --clobber
           else
-            gh release create "$TAG" StreamX-v4.4.0-BackgroundDownloads.apk \
+            gh release create "$TAG" StreamX-v4.5.0-ProductionOptimized.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v4.4.0 — Background Downloads & Live Progress Fix" \
-              --notes "### Fixed in v4.4.0
-          - **Downloads keep running when exiting the app (or swiping from Recents):** Added \`DownloadForegroundService\` (\`dataSync\`, \`stopWithTask=\"false\"\`, \`WakeLock\`, \`WifiLock\`) with a live progress notification and **Pause / Cancel** actions.
-          - **Fixed stuck 0% download percentage:** Shared a live \`AtomicLong\` \`totalBytesRef\` across all download paths and \`launchReporter\` (previously captured \`0L\` by value before the HTTP response returned), parsed \`Content-Range\` / \`Content-Length\` accurately, and preserved progress on Pause/Cancel.
-          - **Real-time HLS (\`.m3u8\`) progress:** Segments now stream bytes directly into live speed/MB counters instead of waiting for entire 4-segment batches to finish.
-          - **Unknown-size UX:** Shows an animated moving progress bar and live downloaded MB/speed when a server uses chunked encoding without \`Content-Length\`.
-          - **Notification permission & recovery:** Requests \`POST_NOTIFICATIONS\` on Android 13+, posts a completion/failure notification, and recovers interrupted downloads to \`Paused\` on restart.
-          - Includes all v4.3.1 fixes (\`ENAMETOOLONG\` SHA-256 IDs, HTTP/1.1, auto-fallback, LibVLC, manual repo picker, offline playback).
+              --title "StreamX v4.5.0 — Stabilized Turbo Downloads & Production Optimization" \
+              --notes "### Key Fixes & Optimizations in v4.5.0
+          - **Stabilized High-Speed Download Engine ([DownloadManager.kt], [StreamXNetwork.kt]):**
+            - Dedicated isolated \`downloadPool\` (24 idle keep-alive sockets), larger dispatcher (\`48/24\`), and \`45s\` readTimeout so dead half-open sockets recover quickly instead of stalling for 90s.
+            - **Dynamic work-stealing chunk queue** (\`4–8 MB\` chunks, default **6x** / up to **8x** workers, removed old 4x cap) with **512 KB write coalescing buffers** (cutting \`pwrite64\` syscalls ~64–128x).
+            - **Zero-loss adaptive retries:** 6x exponential backoff with jitter + shared \`429/503\` throttling; preserves already-downloaded bytes on transient failures instead of deleting and resetting to 0%.
+            - Fixed \`probeServer()\` so CDNs omitting \`Accept-Ranges\` on \`HEAD\` still get probed via 1-byte \`GET Range: bytes=0-0\`, unlocking parallel downloads.
+            - **Continuous sliding-window HLS (\`.m3u8\`) pipeline** eliminates batch head-of-line stalling while bounding memory (\`concurrency * 2\`).
+            - **2.5s rolling speed window**, atomic \`.meta.tmp -> .meta\` saves, and pre-flight \`StatFs\` insufficient-storage guard.
+          - **Performance, Memory & Stability Audit:**
+            - Isolated \`HomeAmbientBackdrop\` in \`HomeScreen.kt\` so 120 Hz hero color transitions cause **0 HomeScreen recompositions**.
+            - Replaced unbounded \`ConcurrentHashMap\` in \`PosterAmbientColorExtractor\` with bounded \`LruCache(128)\`.
+            - Added \`onTrimMemory\` / \`onLowMemory\` image cache trimming in \`StreamXApp\` (never touches downloads).
+            - Remembered bounded \`320x480\` \`ImageRequest\`s and GPU-only \`graphicsLayer\` scale reads in \`MediaPosterCard\`.
+            - Added duplicate-tap / 180ms rapid-navigation guard and zero-recomposition edge swipe-back in \`MainActivity\`.
+            - Fixed concurrent \`_providerStatuses\` overwrite race in \`ExtensionRepositoryManager\` using atomic \`update\`.
+            - Added reduced-motion (\`ANIMATOR_DURATION_SCALE == 0\`) support in \`StreamXSplashOverlay\`.
+          - **Verified in CI:** Deterministic unit tests (\`DownloadManagerLogicTest\`, \`PlayerSeekMathTest\`, \`ExampleUnitTest\`) + full debug APK build.
           - APK Size: \`$SIZE\`"
           fi
