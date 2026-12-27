@@ -49,32 +49,32 @@ jobs:
           ./gradlew :app:assembleStableRelease --stacktrace
           APK=$(find app/build/outputs/apk/stable/release -name "*.apk" | head -n 1)
           test -n "$APK"
-          cp "$APK" StreamX-v7.2.1-CrystalGlassNav.apk
-          ls -lh StreamX-v7.2.1-CrystalGlassNav.apk
+          cp "$APK" StreamX-v7.2.2-StreamXFinal.apk
+          ls -lh StreamX-v7.2.2-StreamXFinal.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v7.2.1-CrystalGlassNav-apk
-          path: StreamX-v7.2.1-CrystalGlassNav.apk
+          name: StreamX-v7.2.2-StreamXFinal-apk
+          path: StreamX-v7.2.2-StreamXFinal.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v7.2.1-crystal-glass-nav"
-          SIZE=$(du -h StreamX-v7.2.1-CrystalGlassNav.apk | cut -f1)
+          TAG="v7.2.2-insets-and-autoslide"
+          SIZE=$(du -h StreamX-v7.2.2-StreamXFinal.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v7.2.1-CrystalGlassNav.apk --clobber
+            gh release upload "$TAG" StreamX-v7.2.2-StreamXFinal.apk --clobber
           else
-            gh release create "$TAG" StreamX-v7.2.1-CrystalGlassNav.apk \
+            gh release create "$TAG" StreamX-v7.2.2-StreamXFinal.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v7.2.1 — Crystal-Clear 120 Hz Liquid Glass Nav Bar" \
-              --notes "### Crystal-Clear Translucent Liquid Glass Nav Bar (Zero-Lag 120 Hz)
-          - **Matches Reference Style:** Ultra-clear translucent capsule pill with bright refractive specular curved-edge borders, subtle upper inner sheen, zero muddy dark box/shadow, and 5 crisp outline icon+label tabs (**Home**, **Search**, **Library**, **Downloads**, **Settings**).
-          - **Zero-Lag 120 Hz Drag & Tap Smoothness:** Drag/spring animations run strictly in \`graphicsLayer\` (no layout or recomposition churn), and navigation commits **once on finger release** instead of swapping fragments mid-drag.
-          - **Includes Everything from v7.2.0:** New StreamX Home hero design, faster non-blocking Home load, pre-warmed Details cache (80 entries / 20 min), tighter transitions, dynamic ambient lighting, and 100% official CloudStream 3 core.
+              --title "StreamX v7.2.2 — Safe Navbar Insets, Auto-Slide Hero & Crystal Glass Bar" \
+              --notes "### Fixed System Navbar Spacing & Automatic Featured Movie Carousel
+          - **Top & Bottom System Bar Spacing:** Fixed \`S▸ StreamX\` overlapping the status bar and lifted the floating crystal-clear glass navigation bar cleanly above the Android gesture/3-button navbar on all devices.
+          - **Automatic Featured Movie Sliding:** Featured hero posters now smoothly auto-slide every **3.2 seconds** (never self-cancelling mid-animation, pauses while touching/dragging) with live dynamic ambient lighting.
+          - **Includes Everything from v7.2.1:** Crystal-clear translucent 120 Hz Liquid Glass nav bar (5 outline tabs, commits navigation once on release), StreamX Home design, faster Home/Details loading, and 100% official CloudStream 3 core.
           - APK Size: \`$SIZE\`"
           fi

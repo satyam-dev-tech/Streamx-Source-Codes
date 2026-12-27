@@ -182,11 +182,21 @@ fun LiquidGlassBottomNavBar(
             )
         }
 
+        val view = androidx.compose.ui.platform.LocalView.current
+        val navBarBottomPadding = remember(view, density) {
+            val insetPx = androidx.core.view.ViewCompat.getRootWindowInsets(view)
+                ?.getInsets(androidx.core.view.WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+            val resPx = if (insetPx > 0) insetPx else {
+                val resId = view.resources.getIdentifier("navigation_bar_height", "dimen", "android")
+                if (resId > 0) view.resources.getDimensionPixelSize(resId) else 0
+            }
+            with(density) { resPx.toDp() }.coerceAtLeast(20.dp)
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = navBarBottomPadding + 14.dp),
             contentAlignment = Alignment.Center
         ) {
             BoxWithConstraints(

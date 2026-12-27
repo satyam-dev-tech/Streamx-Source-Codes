@@ -118,11 +118,22 @@ fun StreamXHomeHero(
 
     var bookmarkTick by remember { mutableStateOf(0) }
 
+    val view = androidx.compose.ui.platform.LocalView.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val statusBarTopPadding = remember(view, density) {
+        val insetPx = androidx.core.view.ViewCompat.getRootWindowInsets(view)
+            ?.getInsets(androidx.core.view.WindowInsetsCompat.Type.statusBars())?.top ?: 0
+        val resPx = if (insetPx > 0) insetPx else {
+            val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+            if (resId > 0) context.resources.getDimensionPixelSize(resId) else 0
+        }
+        with(density) { resPx.toDp() }.coerceAtLeast(28.dp)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(top = 6.dp, bottom = 14.dp),
+            .padding(top = statusBarTopPadding + 8.dp, bottom = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // 1. Top Header Bar (S▸ StreamX   [Search] [Downloads] [Extensions])
@@ -254,13 +265,21 @@ fun StreamXHomeHero(
             }
         }
 
-        // Auto-rotate hero poster every 5.5s (pauses while user drags!)
-        LaunchedEffect(displayItems.size, pagerState.isScrollInProgress) {
-            if (displayItems.size <= 1 || pagerState.isScrollInProgress) return@LaunchedEffect
+        // Auto-rotate featured hero posters every 3.2s (pauses while user touches/drags!)
+        LaunchedEffect(displayItems.size) {
+            if (displayItems.size <= 1) return@LaunchedEffect
             while (true) {
-                delay(5_500L)
-                val next = (pagerState.currentPage + 1) % displayItems.size
-                pagerState.animateScrollToPage(next)
+                delay(3_200L)
+                if (!pagerState.isScrollInProgress) {
+                    val next = (pagerState.currentPage + 1) % displayItems.size
+                    pagerState.animateScrollToPage(
+                        page = next,
+                        animationSpec = tween(
+                            durationMillis = 520,
+                            easing = androidx.compose.animation.core.FastOutSlowInEasing
+                        )
+                    )
+                }
             }
         }
 
