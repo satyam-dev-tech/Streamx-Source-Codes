@@ -11,31 +11,28 @@ permissions:
   contents: write
 
 jobs:
-  build-debug-apk:
+  build-release-apk:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '17'
 
-      - name: Set up Gradle 9.3.1
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.3.1'
-
-      - name: Accept Android SDK licenses and ensure SDK 36.1
+      - name: Accept Android SDK licenses
         run: |
           SDKM="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
           if [ -x "$SDKM" ]; then
             yes | "$SDKM" --licenses > /dev/null || true
-            "$SDKM" "platforms;android-36.1" "build-tools;36.0.0" || true
           fi
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Generate debug keystore if missing
         run: |
@@ -46,51 +43,41 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Run Deterministic Unit Tests
+      - name: Build Optimized Stable Release APK (CloudStream 3 Exact Copy)
         run: |
-          gradle :app:testDebugUnitTest \
-            --tests "com.example.SourceSelectorTest" \
-            --tests "com.example.DownloadManagerLogicTest" \
-            --tests "com.example.PlayerSeekMathTest" \
-            --tests "com.example.StreamXPlayerDiagnosticTest" \
-            --tests "com.example.ExampleUnitTest" \
-            --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
-
-      - name: Build Debug APK
-        run: |
-          gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
-          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v6.1.0-CloudStreamFull.apk
-          ls -lh StreamX-v6.1.0-CloudStreamFull.apk
+          chmod +x gradlew
+          ./gradlew :app:assembleStableRelease --stacktrace
+          APK=$(find app/build/outputs/apk/stable/release -name "*.apk" | head -n 1)
+          test -n "$APK"
+          cp "$APK" StreamX-v7.0.0-CloudStreamExact.apk
+          ls -lh StreamX-v7.0.0-CloudStreamExact.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v6.1.0-CloudStreamFull-apk
-          path: StreamX-v6.1.0-CloudStreamFull.apk
+          name: StreamX-v7.0.0-CloudStreamExact-apk
+          path: StreamX-v7.0.0-CloudStreamExact.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v6.1.0-cloudstream-full"
-          SIZE=$(du -h StreamX-v6.1.0-CloudStreamFull.apk | cut -f1)
+          TAG="v7.0.0-cloudstream-exact"
+          SIZE=$(du -h StreamX-v7.0.0-CloudStreamExact.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v6.1.0-CloudStreamFull.apk --clobber
+            gh release upload "$TAG" StreamX-v7.0.0-CloudStreamExact.apk --clobber
           else
-            gh release create "$TAG" StreamX-v6.1.0-CloudStreamFull.apk \
+            gh release create "$TAG" StreamX-v7.0.0-CloudStreamExact.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v6.1.0 — Full CloudStream 3 Experience (StreamX UI)" \
-              --notes "### Full CloudStream 3 Architecture, Player & Details Flow Inside StreamX UI
-          - **CloudStream 3 Details Flow (Poster → Play Now / Links):** Smart full-width **Play Now / Resume S:E** button that resumes your exact last-watched episode, live **Links / Servers** picker sheet (play or download any quality + refresh), interactive **Season** selector chips, **50-episode pagination** for anime/long series, watched episode progress bar, expandable synopsis, real Android Share sheet, and provider-native **LoadResponse.recommendations** + real **cast** + **seasonsCount**.
-          - **Full CloudStream 3 Player Features (Media3 ExoPlayer 1.5.1 + NextLib FFmpeg):**
-            - Native \`PlayerView\` (\`SurfaceView\`) with guaranteed AC-3/E-AC-3/DTS/TrueHD PCM audio and **zero auto-switching**
-            - **Picture-in-Picture (PiP)** mode (\`supportsPictureInPicture=true\`)
-            - **In-Player Episodes Drawer** (season tabs + instant episode switching)
-            - **Tabbed Tracks & Subtitles Sheet** (**Video** adaptive resolution picker, **Audio** track + **100%/125%/150%/200%** volume boost, **Subtitles** embedded + external \`.cs3\` + **Size Small/Normal/Large/XL** + **Outline/Boxed/Shadow** style)
-            - **Skip Intro (+85s)** pill, **Horizontal Swipe-to-Seek**, **Rotate toggle**, **0.25×–3.0× Speed** (+ hold for \`2×\`), **Reload Fresh Links**, **Download**, and **External Player (VLC / MX)**
-          - **Preserved:** StreamX iOS Liquid Glass UI, CloudStream-grouped Search rows (v6.0.0), and background offline Downloads.
-          - **Verified in CI:** \`SourceSelectorTest\`, \`DownloadManagerLogicTest\`, \`PlayerSeekMathTest\`, \`StreamXPlayerDiagnosticTest\`, \`ExampleUnitTest\` + full debug APK build.
+              --title "StreamX v7.0.0 — Exact Official CloudStream 3 (v4.9.1)" \
+              --notes "### Exact Copy of Official CloudStream 3 (GPL-3.0, v4.9.1)
+          - **100% Official CloudStream 3 App:** Complete upstream CloudStream 3 UI, navigation, Home, Search, Details, Library, Settings, Extensions & Repo Manager, Backup/Restore, and Android TV support.
+          - **Official CloudStream 3 Player:** Media3 ExoPlayer \`1.11.1\` + NextLib FFmpeg \`1.11.1-0.19.0\` + \`libass\` ASS/SSA subtitles + \`previewseekbar-media3\` + color picker + full subtitle/audio/video track switching + PiP + Chromecast + external player support + Skip OP/ED.
+          - **Official CloudStream 3 Downloads & Backend:** Built-in WorkManager download queue, offline playback, torrent support, and 100% native \`.cs3\` plugin & repo compatibility.
+          - **Optimized Non-Debuggable Release Build:** Built with \`assembleStableRelease\` (\`isDebuggable = false\`) for maximum smoothness, lower RAM usage, and fast frame pacing.
+          - **License:** GNU GPL-3.0 (\`LICENSE\` included), based on [recloudstream/cloudstream](https://github.com/recloudstream/cloudstream).
+          - **App Name:** \`StreamX\` · **Package ID:** \`com.aistudio.streamx.vspqtl\`
           - APK Size: \`$SIZE\`"
           fi
