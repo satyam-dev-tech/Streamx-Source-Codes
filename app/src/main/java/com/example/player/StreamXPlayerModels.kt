@@ -4,17 +4,20 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.util.Log
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
 import com.example.model.StreamSource
-import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
 
 /**
- * Video scaling modes backed natively by LibVLC 3.6.5.
+ * Video scaling modes backed natively by Media3 AspectRatioFrameLayout (CloudStream 3 player engine).
  */
-enum class PlayerResizeMode(val label: String, val vlcScaleType: VlcMediaPlayer.ScaleType) {
-    FIT("Fit", VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT),
-    FILL("Fill", VlcMediaPlayer.ScaleType.SURFACE_FILL),
-    ZOOM("Zoom", VlcMediaPlayer.ScaleType.SURFACE_FIT_SCREEN),
-    WIDE_16_9("16:9", VlcMediaPlayer.ScaleType.SURFACE_16_9)
+@OptIn(UnstableApi::class)
+enum class PlayerResizeMode(val label: String, val exoResizeMode: Int) {
+    FIT("Fit", AspectRatioFrameLayout.RESIZE_MODE_FIT),
+    FILL("Fill", AspectRatioFrameLayout.RESIZE_MODE_FILL),
+    ZOOM("Zoom", AspectRatioFrameLayout.RESIZE_MODE_ZOOM),
+    WIDE_16_9("16:9", AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH)
 }
 
 /**

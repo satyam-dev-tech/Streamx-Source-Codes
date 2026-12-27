@@ -1,4 +1,7 @@
-@file:kotlin.OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:kotlin.OptIn(
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+    androidx.media3.common.util.UnstableApi::class
+)
 
 package com.example.player
 
@@ -6,9 +9,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -99,52 +101,72 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
 import com.example.StreamXApp
 import com.example.model.Episode
 import com.example.model.StreamSource
+import com.example.model.SubtitleTrack
+import com.example.network.StreamXNetwork
+import com.example.ui.theme.IosBlue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import org.videolan.libvlc.LibVLC
-import org.videolan.libvlc.Media
-import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
-import org.videolan.libvlc.util.VLCVideoLayout
+import java.io.File
+import java.util.Locale
 import kotlin.math.abs
 
-private val VlcAccent = Color(0xFFFF8800)
 private val SheetBg = Color(0xFF141416)
 private val ScrimBg = Color(0x88000000)
 
-private data class VlcTrackOption(
-    val id: Int,
+private data class ExoTrackOption(
+    val group: Tracks.Group,
+    val trackIndex: Int,
     val label: String,
     val isSelected: Boolean
 )
 
 /**
- * Minimal, zero-lag LibVLC 3.6.5 playback controller.
+ * CloudStream 3-style playback engine built on Media3 ExoPlayer 1.5.1 + NextLib FFmpeg.
  *
- * Design principles:
- * - Zero automatic stream switching (plays the selected stream and stays on it).
- * - Zero stall watchdog restarts or background refreshes behind the user's back.
- * - Uses native SurfaceView hardware overlay (textureView = false) for smooth, zero-copy rendering.
- * - Dispatches LibVLC events on the main thread and avoids unnecessary JNI polling.
+ * - Native SurfaceView via PlayerView (zero-copy hardware rendering, buttery smooth 60/120 Hz).
+ * - Guaranteed audio for AC-3 / E-AC-3 (DDP/Atmos) / DTS / TrueHD / 5.1 via StreamXRenderersFactory.
+ * - Full HTTP header forwarding (User-Agent, Referer, Origin, cookies) through isolated OkHttp streamClient.
+ * - External .cs3 SubtitleTrack support wired directly into MediaItem.SubtitleConfiguration.
+ * - Strict quality lock and ZERO automatic stream switching behind the user's back.
  */
-private class MinimalVlcController(
+private class CloudStreamExoController(
     private val context: Context,
     initialSources: List<StreamSource>,
-    private val onPositionUpdate: (Long, Long) -> Unit
+    initialSubtitles: List<SubtitleTrack>,
+    private val getLatestSubtitles: (() -> List<SubtitleTrack>)?,
+    private val onPositionUpdate: (Long, Long) -> Unit,
+    private val onEpisodeEnded: () -> Unit
 ) {
-    private val mainHandler = Handler(Looper.getMainLooper())
-
     val liveSources = mutableStateListOf<StreamSource>().apply {
         addAll(initialSources.distinctBy { it.url })
     }
+    private var cachedSubtitles: List<SubtitleTrack> = initialSubtitles
 
     var selectedSource by mutableStateOf<StreamSource?>(null)
-    var useHardwareDecoding by mutableStateOf(true)
-    var vlcVolumeBoost by mutableIntStateOf(100)
     var currentSpeed by mutableFloatStateOf(1.0f)
     var currentResizeMode by mutableStateOf(PlayerResizeMode.FIT)
+    var volumeBoostPercent by mutableIntStateOf(100) // 100 / 125 / 150
 
     var isResolving by mutableStateOf(initialSources.isEmpty())
     var hasStartedPlayback by mutableStateOf(false)
@@ -152,47 +174,150 @@ private class MinimalVlcController(
     var isBuffering by mutableStateOf(false)
     var isPlaying by mutableStateOf(false)
 
-    // Kept separate so only the minimal bottom bar recomposes on playback ticks.
+    // Isolated seekbar state so progress ticks never recompose the video surface or full screen.
     var currentPositionMs by mutableLongStateOf(0L)
+    var bufferedPositionMs by mutableLongStateOf(0L)
     var totalDurationMs by mutableLongStateOf(0L)
     var isDraggingSlider by mutableStateOf(false)
     var sliderDragMs by mutableLongStateOf(0L)
 
-    // HUD feedback (brief, lightweight).
+    var audioTracks by mutableStateOf<List<ExoTrackOption>>(emptyList())
+    var subtitleTracks by mutableStateOf<List<ExoTrackOption>>(emptyList())
+
     var hudText by mutableStateOf<String?>(null)
     var hudIcon by mutableStateOf<ImageVector?>(null)
     var hudMeter by mutableFloatStateOf(-1f)
     var hudKey by mutableLongStateOf(0L)
 
-    // Reactive surface/player references so attaching is always deterministic.
-    var libVlc: LibVLC? = null
-    var mediaPlayer by mutableStateOf<VlcMediaPlayer?>(null)
-    var videoLayout by mutableStateOf<VLCVideoLayout?>(null)
-
-    var audioTracks by mutableStateOf<List<VlcTrackOption>>(emptyList())
-    var subtitleTracks by mutableStateOf<List<VlcTrackOption>>(emptyList())
-
-    @Volatile var lastKnownPosMs: Long = 0L
-    @Volatile var lastKnownDurMs: Long = 0L
-    @Volatile var controlsVisibleFlag: Boolean = true
-    private var lastUiPosPushMs: Long = 0L
+    val player: ExoPlayer = buildExoPlayer(context)
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var lastSeekAtMs: Long = 0L
     private var lastSavedPosMs: Long = -1L
-    private var lastSaveTimeMs: Long = 0L
-    private var pendingStartSeekMs: Long = -1L
-    private var pendingSeekTargetMs: Long = -1L
-    private var pendingSeekUntilMs: Long = 0L
-    var lastSeekAtMs: Long = 0L
-    var pendingStartPlay: Boolean = false
-    private var tracksLoaded = false
     private var isReleased = false
 
-    fun postMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            if (!isReleased) block()
-        } else {
-            mainHandler.post {
-                if (!isReleased) block()
+    private val playerListener = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (isReleased) return
+            when (playbackState) {
+                Player.STATE_BUFFERING -> isBuffering = true
+                Player.STATE_READY -> {
+                    isBuffering = false
+                    playbackError = null
+                    val dur = player.duration
+                    if (dur > 0L && dur != C.TIME_UNSET) totalDurationMs = dur
+                }
+                Player.STATE_ENDED -> {
+                    isBuffering = false
+                    isPlaying = false
+                    val dur = player.duration
+                    val pos = player.currentPosition
+                    val trulyFinished = dur > 30_000L && dur != C.TIME_UNSET && pos >= dur - 15_000L
+                    if (trulyFinished && !isDraggingSlider && (System.currentTimeMillis() - lastSeekAtMs > 3_000L)) {
+                        onEpisodeEnded()
+                    }
+                }
+                Player.STATE_IDLE -> isBuffering = false
             }
+        }
+
+        override fun onIsPlayingChanged(playing: Boolean) {
+            if (isReleased) return
+            isPlaying = playing
+            if (playing) isBuffering = false
+        }
+
+        override fun onTracksChanged(tracks: Tracks) {
+            if (isReleased) return
+            rebuildTrackLists(tracks)
+        }
+
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            if (isReleased) return
+            attachLoudnessEnhancer(audioSessionId)
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            if (isReleased) return
+            isPlaying = false
+            isBuffering = false
+            val cur = selectedSource
+            val code = error.errorCodeName
+            StreamXPlayerLogger.logError("ExoPlayer error ($code) on ${cur?.quality}: ${error.message}", error)
+            playbackError = if (cur != null) {
+                "Could not play ${cur.quality} ($code)."
+            } else {
+                "Playback error ($code)."
+            }
+        }
+    }
+
+    init {
+        player.addListener(playerListener)
+        if (player.audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
+            attachLoudnessEnhancer(player.audioSessionId)
+        }
+    }
+
+    private fun buildExoPlayer(ctx: Context): ExoPlayer {
+        val appCtx = ctx.applicationContext
+        val renderersFactory = StreamXRenderersFactory(appCtx, enableFfmpegAudioFirst = true)
+
+        // CloudStream-style LoadControl: fast initial start + generous buffer to avoid stuttering.
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 50_000,
+                /* bufferForPlaybackMs = */ 2_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 4_000
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
+        return ExoPlayer.Builder(appCtx, renderersFactory)
+            .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setSeekBackIncrementMs(10_000L)
+            .setSeekForwardIncrementMs(10_000L)
+            .build().apply {
+                setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                playWhenReady = true
+            }
+    }
+
+    private fun attachLoudnessEnhancer(sessionId: Int) {
+        runCatching { loudnessEnhancer?.release() }
+        loudnessEnhancer = null
+        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId <= 0) return
+        runCatching {
+            loudnessEnhancer = LoudnessEnhancer(sessionId).apply {
+                val gainMb = gainMbForPercent(volumeBoostPercent)
+                setTargetGain(gainMb)
+                enabled = gainMb > 0
+            }
+        }
+    }
+
+    private fun gainMbForPercent(percent: Int): Int = when {
+        percent >= 150 -> 500
+        percent >= 125 -> 250
+        else -> 0
+    }
+
+    fun applyVolumeBoost(percent: Int) {
+        volumeBoostPercent = percent.coerceIn(100, 150)
+        val gainMb = gainMbForPercent(volumeBoostPercent)
+        runCatching {
+            if (loudnessEnhancer == null && player.audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
+                attachLoudnessEnhancer(player.audioSessionId)
+            }
+            loudnessEnhancer?.setTargetGain(gainMb)
+            loudnessEnhancer?.enabled = gainMb > 0
         }
     }
 
@@ -203,94 +328,24 @@ private class MinimalVlcController(
         hudKey = System.currentTimeMillis()
     }
 
-    fun ensureVlc(): Result<Pair<LibVLC, VlcMediaPlayer>> {
-        val existingLib = libVlc
-        val existingMp = mediaPlayer
-        if (existingLib != null && existingMp != null) return Result.success(existingLib to existingMp)
+    fun safeCurrentPositionMs(): Long = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(currentPositionMs)
 
-        val appCtx = context.applicationContext
-        val safeOptions = arrayListOf(
-            "--network-caching=2000",
-            "--file-caching=1500",
-            "--live-caching=2000",
-            "--drop-late-frames"
-        )
-        var lastErr: Throwable? = null
-        for (builder in listOf<() -> LibVLC>(
-            { LibVLC(appCtx, safeOptions) },
-            { LibVLC(appCtx) },
-            { LibVLC(context) }
-        )) {
-            try {
-                val lib = builder()
-                val mp = VlcMediaPlayer(lib).apply {
-                    volume = vlcVolumeBoost
-                    rate = currentSpeed
-                }
-                libVlc = lib
-                mediaPlayer = mp
-                return Result.success(lib to mp)
-            } catch (t: Throwable) {
-                lastErr = t
-                StreamXPlayerLogger.logError("LibVLC init attempt failed", t)
-            }
-        }
-        return Result.failure(lastErr ?: IllegalStateException("Unable to initialize LibVLC"))
+    fun currentDurationMs(): Long {
+        val d = runCatching { player.duration }.getOrDefault(0L)
+        return if (d > 0L && d != C.TIME_UNSET) d else totalDurationMs.coerceAtLeast(0L)
     }
 
-    fun safeCurrentPositionMs(): Long {
-        if (pendingSeekTargetMs >= 0L && System.currentTimeMillis() < pendingSeekUntilMs) {
-            return pendingSeekTargetMs
-        }
-        return lastKnownPosMs.coerceAtLeast(0L)
-    }
-
-    fun currentDurationMs(): Long = lastKnownDurMs.coerceAtLeast(totalDurationMs).coerceAtLeast(0L)
-
-    fun applyScale(mode: PlayerResizeMode = currentResizeMode) {
-        runCatching { mediaPlayer?.videoScale = mode.vlcScaleType }
+    fun togglePlayPause() {
+        if (player.isPlaying) player.pause() else player.play()
     }
 
     fun applySpeed(speed: Float) {
         currentSpeed = speed
-        runCatching { mediaPlayer?.rate = speed }
+        player.playbackParameters = PlaybackParameters(speed)
     }
 
     fun applyTempSpeed(speed: Float) {
-        runCatching { mediaPlayer?.rate = speed }
-    }
-
-    fun applyVolumeBoost(percent: Int) {
-        vlcVolumeBoost = percent.coerceIn(0, 150)
-        runCatching { mediaPlayer?.volume = vlcVolumeBoost }
-    }
-
-    fun togglePlayPause() {
-        val mp = mediaPlayer ?: return
-        runCatching {
-            if (mp.isPlaying) mp.pause() else mp.play()
-        }
-    }
-
-    fun refreshTracks() {
-        val mp = mediaPlayer ?: return
-        runCatching {
-            var activeAudioId = mp.audioTrack
-            val validAudio = mp.audioTracks?.filter { it.id != -1 }.orEmpty()
-            if (activeAudioId == -1 && validAudio.isNotEmpty()) {
-                val first = validAudio.first()
-                runCatching { mp.audioTrack = first.id }
-                activeAudioId = first.id
-            }
-            audioTracks = validAudio.map { t ->
-                VlcTrackOption(t.id, t.name.ifBlank { "Track ${t.id}" }, t.id == activeAudioId)
-            }
-            val activeSpuId = mp.spuTrack
-            subtitleTracks = mp.spuTracks?.filter { it.id != -1 }?.map { t ->
-                VlcTrackOption(t.id, t.name.ifBlank { "Subtitle ${t.id}" }, t.id == activeSpuId)
-            }.orEmpty()
-            tracksLoaded = validAudio.isNotEmpty()
-        }
+        player.playbackParameters = PlaybackParameters(speed)
     }
 
     fun addDiscoveredSource(source: StreamSource) {
@@ -299,218 +354,214 @@ private class MinimalVlcController(
         }
     }
 
-    fun loadSource(
-        source: StreamSource,
-        seekPosMs: Long,
-        hwDecode: Boolean = useHardwareDecoding
-    ) {
-        val initResult = ensureVlc()
-        val pair = initResult.getOrNull()
-        if (pair == null) {
-            val err = initResult.exceptionOrNull()
-            playbackError = "VLC init failed: ${err?.javaClass?.simpleName ?: "Error"}"
-            isBuffering = false
-            return
+    private fun subtitleMimeType(url: String): String {
+        val clean = url.lowercase(Locale.US).substringBefore('?').substringBefore('#')
+        return when {
+            clean.endsWith(".vtt") -> MimeTypes.TEXT_VTT
+            clean.endsWith(".ass") || clean.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+            else -> MimeTypes.APPLICATION_SUBRIP
         }
-        val (lib, mp) = pair
-        useHardwareDecoding = hwDecode
-        StreamXPlayerLogger.logInit(if (hwDecode) "HW" else "SW", source)
+    }
 
+    private fun buildSubtitleConfigs(): List<MediaItem.SubtitleConfiguration> {
+        val latest = getLatestSubtitles?.invoke().orEmpty()
+        if (latest.isNotEmpty()) cachedSubtitles = latest
+        return cachedSubtitles
+            .distinctBy { it.url }
+            .filter { it.url.isNotBlank() }
+            .mapIndexed { idx, sub ->
+                MediaItem.SubtitleConfiguration.Builder(Uri.parse(StreamUrlUtils.normalizeUrl(sub.url)))
+                    .setMimeType(subtitleMimeType(sub.url))
+                    .setLanguage(sub.language.ifBlank { null })
+                    .setLabel(sub.label.ifBlank { "Subtitle ${idx + 1}" })
+                    .setSelectionFlags(if (sub.isDefault) C.SELECTION_FLAG_DEFAULT else 0)
+                    .build()
+            }
+    }
+
+    fun loadSource(source: StreamSource, seekPosMs: Long) {
+        StreamXPlayerLogger.logInit("Exo+FFmpeg", source)
         playbackError = null
         isBuffering = true
         selectedSource = source
         hasStartedPlayback = true
-        tracksLoaded = false
         audioTracks = emptyList()
         subtitleTracks = emptyList()
 
         val safeStart = seekPosMs.coerceAtLeast(0L)
-        pendingStartSeekMs = if (safeStart > 0L) safeStart else -1L
-        lastKnownPosMs = safeStart
         currentPositionMs = safeStart
         sliderDragMs = safeStart
-        if (safeStart > 0L) {
-            pendingSeekTargetMs = safeStart
-            pendingSeekUntilMs = System.currentTimeMillis() + 4_000L
+        bufferedPositionMs = 0L
+
+        val normalized = StreamUrlUtils.normalizeUrl(source.url)
+        val isLocal = StreamUrlUtils.isLocalFile(normalized)
+
+        val uri = when {
+            normalized.startsWith("/") -> Uri.fromFile(File(normalized))
+            else -> Uri.parse(normalized)
+        }
+
+        val mediaItemBuilder = MediaItem.Builder().setUri(uri)
+        if (!isLocal) {
+            val lowerPath = normalized.lowercase(Locale.US).substringBefore('?').substringBefore('#')
+            when {
+                StreamUrlUtils.isLikelyHlsUrl(normalized, source.format) ->
+                    mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+                source.format.equals("DASH", true) || lowerPath.endsWith(".mpd") ->
+                    mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
+            }
+            val subConfigs = buildSubtitleConfigs()
+            if (subConfigs.isNotEmpty()) {
+                mediaItemBuilder.setSubtitleConfigurations(subConfigs)
+            }
+        }
+        val mediaItem = mediaItemBuilder.build()
+
+        val mediaSource = if (isLocal) {
+            val localFactory = DefaultDataSource.Factory(context.applicationContext)
+            DefaultMediaSourceFactory(localFactory).createMediaSource(mediaItem)
         } else {
-            pendingSeekTargetMs = -1L
-            lastKnownDurMs = 0L
-            totalDurationMs = 0L
+            val (ua, sanitizedHeaders) = StreamUrlUtils.buildSanitizedHeaders(source.headers)
+            val httpFactory = OkHttpDataSource.Factory(StreamXNetwork.streamClient)
+                .setUserAgent(ua)
+                .setDefaultRequestProperties(sanitizedHeaders)
+            val lowerPath = normalized.lowercase(Locale.US).substringBefore('?').substringBefore('#')
+            when {
+                StreamUrlUtils.isLikelyHlsUrl(normalized, source.format) ->
+                    HlsMediaSource.Factory(httpFactory)
+                        .setAllowChunklessPreparation(true)
+                        .createMediaSource(mediaItem)
+                source.format.equals("DASH", true) || lowerPath.endsWith(".mpd") ->
+                    DashMediaSource.Factory(httpFactory)
+                        .createMediaSource(mediaItem)
+                else ->
+                    DefaultMediaSourceFactory(httpFactory)
+                        .createMediaSource(mediaItem)
+            }
         }
 
-        try {
-            if (mp.isPlaying) mp.stop()
-            val normalized = StreamUrlUtils.normalizeUrl(source.url)
-            val isLocal = StreamUrlUtils.isLocalFile(normalized)
-            val media = when {
-                normalized.startsWith("/") -> Media(lib, normalized)
-                normalized.startsWith("file://") -> Media(lib, Uri.parse(normalized).path ?: normalized)
-                else -> Media(lib, Uri.parse(normalized))
-            }
-
-            media.setHWDecoderEnabled(hwDecode, false)
-
-            if (!isLocal) {
-                val pathOnly = normalized.lowercase().substringBefore('?').substringBefore('#')
-                if (pathOnly.endsWith(".m3u8")) {
-                    media.addOption(":demux=hls")
-                } else if (pathOnly.endsWith(".mpd")) {
-                    media.addOption(":demux=dash")
-                }
-                media.addOption(":network-caching=2000")
-
-                val (ua, sanitized) = StreamUrlUtils.buildSanitizedHeaders(source.headers)
-                media.addOption(":http-user-agent=$ua")
-                sanitized.entries.firstOrNull { it.key.equals("referer", true) }?.value?.let { ref ->
-                    media.addOption(":http-referrer=$ref")
-                }
-            }
-
-            mp.media = media
-            media.release()
-            mp.volume = vlcVolumeBoost
-            mp.rate = currentSpeed
-            applyScale(currentResizeMode)
-
-            if (videoLayout != null) {
-                pendingStartPlay = false
-                mp.play()
-            } else {
-                pendingStartPlay = true
-            }
-        } catch (t: Throwable) {
-            StreamXPlayerLogger.logError("VLC prepare failed", t)
-            playbackError = t.localizedMessage ?: "Failed to load stream."
-            isBuffering = false
-        }
+        player.setMediaSource(mediaSource, safeStart)
+        player.playbackParameters = PlaybackParameters(currentSpeed)
+        player.prepare()
+        player.playWhenReady = true
     }
 
     fun commitSeek(targetMs: Long, feedback: Pair<String, ImageVector>? = null) {
-        val mp = mediaPlayer ?: return
         val dur = currentDurationMs()
         val clamped = if (dur > 0L) {
             targetMs.coerceIn(0L, (dur - 1_000L).coerceAtLeast(0L))
         } else {
             targetMs.coerceAtLeast(0L)
         }
-        val now = System.currentTimeMillis()
-        pendingSeekTargetMs = clamped
-        pendingSeekUntilMs = now + 2_200L
-        lastSeekAtMs = now
-        lastKnownPosMs = clamped
+        lastSeekAtMs = System.currentTimeMillis()
         currentPositionMs = clamped
         sliderDragMs = clamped
-        runCatching {
-            mp.time = clamped
-            if (dur > 0L && clamped >= 10_000L && mp.time < 3_000L) {
-                mp.position = (clamped.toFloat() / dur.toFloat()).coerceIn(0f, 0.995f)
-            }
-        }.onFailure { err ->
-            StreamXPlayerLogger.logError("VLC seek failed", err)
-        }
+        player.seekTo(clamped)
         if (feedback != null) showHud(feedback.first, feedback.second)
     }
 
-    fun handlePlaying(mp: VlcMediaPlayer) {
-        isPlaying = true
-        isBuffering = false
-        playbackError = null
-        val len = runCatching { mp.length }.getOrDefault(0L)
-        if (len > 0L) {
-            lastKnownDurMs = len
-            totalDurationMs = len
-        }
-        val startSeek = pendingStartSeekMs
-        if (startSeek > 0L) {
-            pendingStartSeekMs = -1L
-            val target = if (len > 0L) startSeek.coerceIn(0L, (len - 1_000L).coerceAtLeast(0L)) else startSeek
-            lastSeekAtMs = System.currentTimeMillis()
-            pendingSeekTargetMs = target
-            pendingSeekUntilMs = System.currentTimeMillis() + 2_500L
-            runCatching {
-                mp.time = target
-                if (len > 0L && target >= 10_000L && mp.time < 3_000L) {
-                    mp.position = (target.toFloat() / len.toFloat()).coerceIn(0f, 0.995f)
+    private fun rebuildTrackLists(tracks: Tracks) {
+        val audio = mutableListOf<ExoTrackOption>()
+        val subs = mutableListOf<ExoTrackOption>()
+
+        for (group in tracks.groups) {
+            when (group.type) {
+                C.TRACK_TYPE_AUDIO -> {
+                    for (i in 0 until group.length) {
+                        if (!group.isTrackSupported(i)) continue
+                        val fmt = group.getTrackFormat(i)
+                        val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }
+                            ?.let { Locale(it).displayLanguage.ifBlank { it } }
+                        val channels = when (fmt.channelCount) {
+                            1 -> "Mono"
+                            2 -> "Stereo"
+                            6 -> "5.1"
+                            8 -> "7.1"
+                            else -> if (fmt.channelCount > 0) "${fmt.channelCount}ch" else null
+                        }
+                        val codec = fmt.sampleMimeType?.substringAfter('/')?.uppercase(Locale.US)
+                        val label = listOfNotNull(
+                            fmt.label?.takeIf { it.isNotBlank() } ?: lang ?: "Audio ${audio.size + 1}",
+                            channels,
+                            codec
+                        ).joinToString(" · ")
+                        audio.add(ExoTrackOption(group, i, label, group.isTrackSelected(i)))
+                    }
+                }
+                C.TRACK_TYPE_TEXT -> {
+                    for (i in 0 until group.length) {
+                        val fmt = group.getTrackFormat(i)
+                        val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }
+                            ?.let { Locale(it).displayLanguage.ifBlank { it } }
+                        val label = fmt.label?.takeIf { it.isNotBlank() } ?: lang ?: "Subtitle ${subs.size + 1}"
+                        subs.add(ExoTrackOption(group, i, label, group.isTrackSelected(i)))
+                    }
                 }
             }
         }
-        if (!tracksLoaded) refreshTracks()
+        audioTracks = audio
+        subtitleTracks = subs
     }
 
-    fun handleLengthChanged(mp: VlcMediaPlayer, newLen: Long) {
-        val len = if (newLen > 0L) newLen else runCatching { mp.length }.getOrDefault(0L)
-        if (len > 0L) {
-            lastKnownDurMs = len
-            totalDurationMs = len
-            val startSeek = pendingStartSeekMs
-            if (startSeek > 0L && isPlaying) {
-                pendingStartSeekMs = -1L
-                val target = startSeek.coerceIn(0L, (len - 1_000L).coerceAtLeast(0L))
-                lastSeekAtMs = System.currentTimeMillis()
-                pendingSeekTargetMs = target
-                pendingSeekUntilMs = System.currentTimeMillis() + 2_500L
-                runCatching { mp.time = target }
-            }
-        }
+    fun selectAudioTrack(option: ExoTrackOption) {
+        val params = player.trackSelectionParameters.buildUpon()
+            .setOverrideForType(TrackSelectionOverride(option.group.mediaTrackGroup, option.trackIndex))
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            .build()
+        player.trackSelectionParameters = params
     }
 
-    fun handleTimeChanged(timeMs: Long) {
-        if (timeMs < 0L) return
-        val now = System.currentTimeMillis()
-        if (isDraggingSlider || now < pendingSeekUntilMs || now - lastSeekAtMs < 600L) return
-
-        lastKnownPosMs = timeMs
-        pendingSeekTargetMs = -1L
-        if (isBuffering) isBuffering = false
-
-        // Only push state into Compose when controls are actually visible (~3 Hz max),
-        // keeping video playback completely free of unnecessary recompositions!
-        if (controlsVisibleFlag && now - lastUiPosPushMs >= 300L) {
-            lastUiPosPushMs = now
-            currentPositionMs = timeMs
-            sliderDragMs = timeMs
+    fun selectSubtitleTrack(option: ExoTrackOption?) {
+        val builder = player.trackSelectionParameters.buildUpon()
+        if (option == null) {
+            builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        } else {
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setOverrideForType(TrackSelectionOverride(option.group.mediaTrackGroup, option.trackIndex))
         }
-
-        // Throttle watch-history saves to at most once every 4 seconds.
-        val dur = lastKnownDurMs
-        if (dur > 0L && now - lastSaveTimeMs >= 4_000L && abs(timeMs - lastSavedPosMs) >= 2_000L) {
-            lastSaveTimeMs = now
-            lastSavedPosMs = timeMs
-            onPositionUpdate(timeMs, dur)
-        }
+        player.trackSelectionParameters = builder.build()
     }
 
-    fun syncPositionToUiNow() {
-        currentPositionMs = safeCurrentPositionMs()
-        sliderDragMs = currentPositionMs
-        if (lastKnownDurMs > 0L) totalDurationMs = lastKnownDurMs
+    fun syncProgressFromPlayer() {
+        if (isDraggingSlider || isReleased) return
+        val pos = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(currentPositionMs)
+        val buf = runCatching { player.bufferedPosition.coerceAtLeast(0L) }.getOrDefault(bufferedPositionMs)
+        val dur = runCatching { player.duration }.getOrDefault(0L)
+        currentPositionMs = pos
+        sliderDragMs = pos
+        bufferedPositionMs = buf
+        if (dur > 0L && dur != C.TIME_UNSET) totalDurationMs = dur
+    }
+
+    fun maybePersistProgress() {
+        val dur = currentDurationMs()
+        if (dur <= 0L) return
+        val pos = safeCurrentPositionMs()
+        if (abs(pos - lastSavedPosMs) >= 2_000L) {
+            lastSavedPosMs = pos
+            onPositionUpdate(pos, dur)
+        }
     }
 
     fun releaseAll() {
         if (isReleased) return
         isReleased = true
-        mainHandler.removeCallbacksAndMessages(null)
         val pos = safeCurrentPositionMs()
         val dur = currentDurationMs()
         if (dur > 0L) onPositionUpdate(pos, dur)
-        val mp = mediaPlayer
-        val lib = libVlc
-        mediaPlayer = null
-        libVlc = null
-        videoLayout = null
+        runCatching { loudnessEnhancer?.release() }
+        loudnessEnhancer = null
         runCatching {
-            mp?.setEventListener(null)
-            mp?.stop()
-            mp?.detachViews()
-            mp?.release()
+            player.removeListener(playerListener)
+            player.release()
         }
-        runCatching { lib?.release() }
     }
 }
 
 /**
- * Minimal pure LibVLC 3.6.5 Video Player Screen.
- * Zero ExoPlayer, zero auto-switching, zero unnecessary blur/recomposition overhead.
+ * StreamX Player powered by CloudStream 3's Media3 ExoPlayer 1.5.1 + NextLib FFmpeg engine.
+ * Minimal UI, native SurfaceView smoothness, zero auto-switching, full external subtitle support.
  */
 @Composable
 fun StreamXPlayerScreen(
@@ -519,6 +570,8 @@ fun StreamXPlayerScreen(
     sources: List<StreamSource>,
     initialPositionMs: Long = 0L,
     allEpisodes: List<Episode> = emptyList(),
+    externalSubtitles: List<SubtitleTrack> = emptyList(),
+    onGetLatestSubtitles: (() -> List<SubtitleTrack>)? = null,
     onPositionUpdate: (Long, Long) -> Unit = { _, _ -> },
     onNextEpisode: (Episode) -> Unit = {},
     onPreviousEpisode: (Episode) -> Unit = {},
@@ -537,14 +590,19 @@ fun StreamXPlayerScreen(
         .collectAsState(initial = "1080p")
 
     val controller = remember(episode.id) {
-        MinimalVlcController(
+        CloudStreamExoController(
             context = context,
             initialSources = sources,
-            onPositionUpdate = onPositionUpdate
+            initialSubtitles = externalSubtitles,
+            getLatestSubtitles = onGetLatestSubtitles,
+            onPositionUpdate = onPositionUpdate,
+            onEpisodeEnded = {
+                val idx = allEpisodes.indexOfFirst { it.id == episode.id }
+                if (idx in 0 until allEpisodes.lastIndex) onNextEpisode(allEpisodes[idx + 1])
+            }
         ).apply {
             currentPositionMs = initialPositionMs
             sliderDragMs = initialPositionMs
-            lastKnownPosMs = initialPositionMs
         }
     }
 
@@ -557,12 +615,6 @@ fun StreamXPlayerScreen(
     var showAudioSheet by remember { mutableStateOf(false) }
     var showSubtitleSheet by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
-
-    // Keep controller aware of overlay visibility so ticks don't recompose while hidden.
-    LaunchedEffect(showControls) {
-        controller.controlsVisibleFlag = showControls
-        if (showControls) controller.syncPositionToUiNow()
-    }
 
     // Landscape + immersive full-screen.
     DisposableEffect(activity) {
@@ -579,92 +631,9 @@ fun StreamXPlayerScreen(
         }
     }
 
-    // Release LibVLC on exit.
+    // Release player on exit.
     DisposableEffect(controller) {
         onDispose { controller.releaseAll() }
-    }
-
-    // Attach VLCVideoLayout with native SurfaceView hardware overlay (textureView = false)
-    // for zero-copy, stutter-free playback, and dispatch all events on the main thread.
-    val activeMp = controller.mediaPlayer
-    val activeLayout = controller.videoLayout
-    DisposableEffect(activeMp, activeLayout) {
-        val mp = activeMp ?: return@DisposableEffect onDispose {}
-        val layout = activeLayout
-        if (layout != null) {
-            runCatching { mp.attachViews(layout, null, true, false) }
-            controller.applyScale()
-        }
-        val listener = VlcMediaPlayer.EventListener { event ->
-            when (event.type) {
-                VlcMediaPlayer.Event.Opening -> controller.postMain {
-                    controller.isBuffering = true
-                }
-                VlcMediaPlayer.Event.Playing -> controller.postMain {
-                    controller.handlePlaying(mp)
-                }
-                VlcMediaPlayer.Event.Paused, VlcMediaPlayer.Event.Stopped -> controller.postMain {
-                    controller.isPlaying = false
-                    controller.isBuffering = false
-                }
-                VlcMediaPlayer.Event.Buffering -> {
-                    val pct = event.buffering
-                    controller.postMain {
-                        if (pct >= 100f) {
-                            controller.isBuffering = false
-                        } else if (!controller.isPlaying) {
-                            controller.isBuffering = true
-                        }
-                    }
-                }
-                VlcMediaPlayer.Event.LengthChanged -> {
-                    val len = event.lengthChanged
-                    controller.postMain {
-                        controller.handleLengthChanged(mp, len)
-                    }
-                }
-                VlcMediaPlayer.Event.TimeChanged -> {
-                    val t = event.timeChanged
-                    controller.postMain {
-                        controller.handleTimeChanged(t)
-                    }
-                }
-                VlcMediaPlayer.Event.EndReached -> controller.postMain {
-                    controller.isPlaying = false
-                    controller.isBuffering = false
-                    val dur = controller.lastKnownDurMs
-                    val pos = controller.lastKnownPosMs
-                    val trulyFinished = dur > 30_000L && pos >= dur - 15_000L
-                    if (trulyFinished &&
-                        !controller.isDraggingSlider &&
-                        (System.currentTimeMillis() - controller.lastSeekAtMs > 3_000L)
-                    ) {
-                        val idx = allEpisodes.indexOfFirst { it.id == episode.id }
-                        if (idx in 0 until allEpisodes.lastIndex) onNextEpisode(allEpisodes[idx + 1])
-                    }
-                }
-                VlcMediaPlayer.Event.EncounteredError -> controller.postMain {
-                    // Never silently switch streams on error — show clear manual controls.
-                    controller.isPlaying = false
-                    controller.isBuffering = false
-                    val cur = controller.selectedSource
-                    controller.playbackError = if (cur != null) {
-                        "Could not play ${cur.quality} (${if (controller.useHardwareDecoding) "HW" else "SW"})."
-                    } else {
-                        "Playback error."
-                    }
-                }
-            }
-        }
-        mp.setEventListener(listener)
-        if (layout != null && controller.pendingStartPlay) {
-            controller.pendingStartPlay = false
-            runCatching { mp.play() }
-        }
-        onDispose {
-            runCatching { mp.setEventListener(null) }
-            runCatching { mp.detachViews() }
-        }
     }
 
     // Lifecycle pause/resume.
@@ -673,11 +642,12 @@ fun StreamXPlayerScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
-                    wasPlaying = controller.isPlaying
-                    if (wasPlaying) runCatching { controller.mediaPlayer?.pause() }
+                    wasPlaying = controller.player.isPlaying
+                    if (wasPlaying) controller.player.pause()
+                    controller.maybePersistProgress()
                 }
                 Lifecycle.Event.ON_RESUME -> {
-                    if (wasPlaying) runCatching { controller.mediaPlayer?.play() }
+                    if (wasPlaying) controller.player.play()
                 }
                 else -> {}
             }
@@ -686,7 +656,7 @@ fun StreamXPlayerScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Resolve and start ONE stream — never switches automatically after playback begins.
+    // Resolve and start ONE stream honoring preferredQuality (default 1080p). Never auto-switches!
     LaunchedEffect(episode.id) {
         if (sources.isNotEmpty()) {
             val initial = SourceSelector.pickInitialSource(controller.liveSources, preferredQuality)
@@ -744,6 +714,25 @@ fun StreamXPlayerScreen(
         }
     }
 
+    // Update seekbar ONLY while controls are visible (zero recompositions while hidden!).
+    LaunchedEffect(showControls, controller.isPlaying) {
+        if (showControls) {
+            controller.syncProgressFromPlayer()
+            while (controller.isPlaying) {
+                delay(350)
+                controller.syncProgressFromPlayer()
+            }
+        }
+    }
+
+    // Quiet watch-history save every 4 seconds while playing.
+    LaunchedEffect(controller.isPlaying) {
+        while (controller.isPlaying) {
+            delay(4_000)
+            controller.maybePersistProgress()
+        }
+    }
+
     // Auto-hide HUD message.
     LaunchedEffect(controller.hudKey) {
         if (controller.hudText != null) {
@@ -772,17 +761,25 @@ fun StreamXPlayerScreen(
     val hasNext = currentEpIdx in 0 until allEpisodes.lastIndex
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        // Pure LibVLC SurfaceView video surface (zero compositor overhead, no update spam).
+        // CloudStream 3 native PlayerView (SurfaceView hardware overlay, zero lag).
         AndroidView(
             factory = { ctx ->
-                VLCVideoLayout(ctx).apply {
+                PlayerView(ctx).apply {
+                    player = controller.player
+                    useController = false
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                    resizeMode = controller.currentResizeMode.exoResizeMode
                     keepScreenOn = true
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
-                    controller.videoLayout = this
                 }
+            },
+            update = { view ->
+                if (view.player !== controller.player) view.player = controller.player
+                val desired = controller.currentResizeMode.exoResizeMode
+                if (view.resizeMode != desired) view.resizeMode = desired
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -882,21 +879,15 @@ fun StreamXPlayerScreen(
         }
 
         val showInitialLoading = !controller.hasStartedPlayback && controller.playbackError == null
-        if (showInitialLoading) {
+        if (showInitialLoading || (controller.isBuffering && controller.playbackError == null)) {
             CircularProgressIndicator(
-                color = VlcAccent,
-                strokeWidth = 2.5.dp,
-                modifier = Modifier.size(34.dp).align(Alignment.Center)
-            )
-        } else if (controller.isBuffering && controller.playbackError == null) {
-            CircularProgressIndicator(
-                color = VlcAccent,
+                color = IosBlue,
                 strokeWidth = 2.5.dp,
                 modifier = Modifier.size(34.dp).align(Alignment.Center)
             )
         }
 
-        // Minimal error overlay (no auto-switching — user chooses what to do).
+        // Minimal error overlay (manual controls only — never auto-switches streams).
         controller.playbackError?.let { errorMsg ->
             val errSrc = controller.selectedSource ?: controller.liveSources.firstOrNull()
             Box(
@@ -915,21 +906,16 @@ fun StreamXPlayerScreen(
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        MinimalButton(label = "Retry", accent = true) {
+                        MinimalPlayerButton(label = "Retry", accent = true) {
                             if (errSrc != null) {
-                                controller.loadSource(errSrc, controller.safeCurrentPositionMs(), controller.useHardwareDecoding)
-                            }
-                        }
-                        if (errSrc != null && controller.useHardwareDecoding) {
-                            MinimalButton(label = "SW Decode") {
-                                controller.loadSource(errSrc, controller.safeCurrentPositionMs(), hwDecode = false)
+                                controller.loadSource(errSrc, controller.safeCurrentPositionMs())
                             }
                         }
                         if (controller.liveSources.size > 1) {
-                            MinimalButton(label = "Sources") { showSourcesSheet = true }
+                            MinimalPlayerButton(label = "Sources") { showSourcesSheet = true }
                         }
                         if (errSrc != null && StreamUrlUtils.isHttpUrl(errSrc.url)) {
-                            MinimalButton(label = "External") {
+                            MinimalPlayerButton(label = "Open in VLC / External") {
                                 if (!StreamUrlUtils.openInExternalPlayer(context, errSrc, mediaTitle)) {
                                     controller.showHud("No external player found")
                                 }
@@ -952,7 +938,7 @@ fun StreamXPlayerScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     controller.hudIcon?.let {
-                        Icon(it, contentDescription = null, tint = VlcAccent, modifier = Modifier.size(16.dp))
+                        Icon(it, contentDescription = null, tint = IosBlue, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                     }
                     Text(controller.hudText.orEmpty(), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -971,7 +957,7 @@ fun StreamXPlayerScreen(
                                 .fillMaxWidth(controller.hudMeter.coerceIn(0f, 1f))
                                 .height(3.dp)
                                 .clip(RoundedCornerShape(2.dp))
-                                .background(VlcAccent)
+                                .background(IosBlue)
                         )
                     }
                 }
@@ -1018,10 +1004,10 @@ fun StreamXPlayerScreen(
                         }
                         controller.selectedSource?.let { src ->
                             Text(
-                                text = "${if (controller.useHardwareDecoding) "HW" else "SW"} · ${src.quality}",
+                                text = src.quality,
                                 color = Color.White,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(Color(0x55000000))
@@ -1037,7 +1023,7 @@ fun StreamXPlayerScreen(
                         Icon(
                             imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
                             contentDescription = if (isLocked) "Unlock" else "Lock",
-                            tint = if (isLocked) VlcAccent else Color.White,
+                            tint = if (isLocked) IosBlue else Color.White,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1065,7 +1051,7 @@ fun StreamXPlayerScreen(
                             modifier = Modifier
                                 .size(58.dp)
                                 .clip(CircleShape)
-                                .background(VlcAccent)
+                                .background(Color.White)
                                 .clickable {
                                     controller.togglePlayPause()
                                     controlsHideKey = System.currentTimeMillis()
@@ -1103,7 +1089,7 @@ fun StreamXPlayerScreen(
                             .padding(horizontal = 20.dp, vertical = 10.dp)
                             .align(Alignment.BottomCenter)
                     ) {
-                        MinimalSeekSection(
+                        MinimalExoSeekSection(
                             controller = controller,
                             onInteraction = { controlsHideKey = System.currentTimeMillis() }
                         )
@@ -1113,21 +1099,20 @@ fun StreamXPlayerScreen(
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            MinimalAction(Icons.Default.HighQuality, "Sources") { showSourcesSheet = true }
-                            MinimalAction(Icons.Default.GraphicEq, "Audio") { showAudioSheet = true }
-                            MinimalAction(Icons.Default.ClosedCaption, "Subs") { showSubtitleSheet = true }
-                            MinimalAction(Icons.Default.Speed, "${controller.currentSpeed}x") { showSpeedSheet = true }
+                            MinimalPlayerAction(Icons.Default.HighQuality, "Sources") { showSourcesSheet = true }
+                            MinimalPlayerAction(Icons.Default.GraphicEq, "Audio") { showAudioSheet = true }
+                            MinimalPlayerAction(Icons.Default.ClosedCaption, "Subs") { showSubtitleSheet = true }
+                            MinimalPlayerAction(Icons.Default.Speed, "${controller.currentSpeed}x") { showSpeedSheet = true }
                             val dlSrc = controller.selectedSource
                             if (onDownloadSource != null && dlSrc != null && !StreamUrlUtils.isLocalFile(dlSrc.url)) {
-                                MinimalAction(Icons.Default.Download, "Save") {
+                                MinimalPlayerAction(Icons.Default.Download, "Save") {
                                     onDownloadSource(dlSrc)
                                     controller.showHud("Downloading ${dlSrc.quality}", Icons.Default.Download)
                                 }
                             }
-                            MinimalAction(Icons.Default.AspectRatio, controller.currentResizeMode.label) {
+                            MinimalPlayerAction(Icons.Default.AspectRatio, controller.currentResizeMode.label) {
                                 val nextIdx = (controller.currentResizeMode.ordinal + 1) % PlayerResizeMode.entries.size
                                 controller.currentResizeMode = PlayerResizeMode.entries[nextIdx]
-                                controller.applyScale()
                                 controller.showHud(controller.currentResizeMode.label, Icons.Default.AspectRatio)
                             }
                         }
@@ -1137,7 +1122,7 @@ fun StreamXPlayerScreen(
         }
     }
 
-    // Sources & Decoder Sheet
+    // Sources Sheet
     if (showSourcesSheet) {
         ModalBottomSheet(onDismissRequest = { showSourcesSheet = false }, containerColor = SheetBg) {
             val sorted = SourceSelector.sortForDisplay(controller.liveSources)
@@ -1148,26 +1133,19 @@ fun StreamXPlayerScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 6.dp)
             ) {
-                Text("Sources", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val isHw = controller.useHardwareDecoding
-                    MinimalToggleChip("HW Decode", isHw, Modifier.weight(1f)) {
-                        showSourcesSheet = false
-                        if (activeSrc != null && !isHw) {
-                            controller.loadSource(activeSrc, controller.safeCurrentPositionMs(), hwDecode = true)
-                        }
-                    }
-                    MinimalToggleChip("SW Decode", !isHw, Modifier.weight(1f)) {
-                        showSourcesSheet = false
-                        if (activeSrc != null && isHw) {
-                            controller.loadSource(activeSrc, controller.safeCurrentPositionMs(), hwDecode = false)
-                        }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Sources (${sorted.size})", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    if (controller.isResolving) {
+                        Text("Loading…", color = IosBlue, fontSize = 12.sp)
                     }
                 }
                 if (activeSrc != null && StreamUrlUtils.isHttpUrl(activeSrc.url)) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    MinimalToggleChip("Open in External Player", false, Modifier.fillMaxWidth()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    MinimalPlayerChip("Open in External Player (VLC / MX)", false, Modifier.fillMaxWidth()) {
                         showSourcesSheet = false
                         if (!StreamUrlUtils.openInExternalPlayer(context, activeSrc, mediaTitle)) {
                             controller.showHud("No external player found")
@@ -1183,7 +1161,7 @@ fun StreamXPlayerScreen(
                             .clickable {
                                 showSourcesSheet = false
                                 if (!active) {
-                                    controller.loadSource(src, controller.safeCurrentPositionMs(), controller.useHardwareDecoding)
+                                    controller.loadSource(src, controller.safeCurrentPositionMs())
                                 }
                             }
                             .padding(vertical = 12.dp),
@@ -1191,7 +1169,7 @@ fun StreamXPlayerScreen(
                     ) {
                         Text(
                             text = src.quality,
-                            color = if (active) VlcAccent else Color.White,
+                            color = if (active) IosBlue else Color.White,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.width(62.dp)
@@ -1200,7 +1178,7 @@ fun StreamXPlayerScreen(
                             Text(src.name, color = Color.White, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("${src.format} · ${src.providerName}", color = Color(0x99FFFFFF), fontSize = 11.5.sp)
                         }
-                        if (active) Icon(Icons.Default.Check, contentDescription = null, tint = VlcAccent, modifier = Modifier.size(18.dp))
+                        if (active) Icon(Icons.Default.Check, contentDescription = null, tint = IosBlue, modifier = Modifier.size(18.dp))
                     }
                     if (idx < sorted.lastIndex) HorizontalDivider(color = Color(0x18FFFFFF))
                 }
@@ -1209,7 +1187,7 @@ fun StreamXPlayerScreen(
         }
     }
 
-    // Audio Sheet
+    // Audio Tracks + Volume Boost Sheet
     if (showAudioSheet) {
         ModalBottomSheet(onDismissRequest = { showAudioSheet = false }, containerColor = SheetBg) {
             Column(
@@ -1222,7 +1200,7 @@ fun StreamXPlayerScreen(
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(100, 125, 150).forEach { pct ->
-                        MinimalToggleChip("${pct}%", controller.vlcVolumeBoost == pct, Modifier.weight(1f)) {
+                        MinimalPlayerChip("${pct}%", controller.volumeBoostPercent == pct, Modifier.weight(1f)) {
                             controller.applyVolumeBoost(pct)
                             controller.showHud("Audio ${pct}%", Icons.AutoMirrored.Filled.VolumeUp)
                         }
@@ -1230,23 +1208,22 @@ fun StreamXPlayerScreen(
                 }
                 Spacer(modifier = Modifier.height(12.dp))
                 if (controller.audioTracks.isEmpty()) {
-                    Text("Default audio track", color = Color(0x99FFFFFF), fontSize = 13.5.sp, modifier = Modifier.padding(vertical = 10.dp))
+                    Text("Default FFmpeg/PCM audio active", color = Color(0x99FFFFFF), fontSize = 13.5.sp, modifier = Modifier.padding(vertical = 10.dp))
                 } else {
                     controller.audioTracks.forEachIndexed { idx, opt ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    runCatching { controller.mediaPlayer?.audioTrack = opt.id }
-                                    controller.refreshTracks()
+                                    controller.selectAudioTrack(opt)
                                     showAudioSheet = false
                                 }
                                 .padding(vertical = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(opt.label, color = if (opt.isSelected) VlcAccent else Color.White, fontSize = 14.sp)
-                            if (opt.isSelected) Icon(Icons.Default.Check, contentDescription = null, tint = VlcAccent, modifier = Modifier.size(18.dp))
+                            Text(opt.label, color = if (opt.isSelected) IosBlue else Color.White, fontSize = 14.sp)
+                            if (opt.isSelected) Icon(Icons.Default.Check, contentDescription = null, tint = IosBlue, modifier = Modifier.size(18.dp))
                         }
                         if (idx < controller.audioTracks.lastIndex) HorizontalDivider(color = Color(0x18FFFFFF))
                     }
@@ -1256,7 +1233,7 @@ fun StreamXPlayerScreen(
         }
     }
 
-    // Subtitles Sheet
+    // Subtitles Sheet (Embedded + External .cs3 Subtitles)
     if (showSubtitleSheet) {
         ModalBottomSheet(onDismissRequest = { showSubtitleSheet = false }, containerColor = SheetBg) {
             Column(
@@ -1272,15 +1249,14 @@ fun StreamXPlayerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            runCatching { controller.mediaPlayer?.spuTrack = -1 }
-                            controller.refreshTracks()
+                            controller.selectSubtitleTrack(null)
                             showSubtitleSheet = false
                         }
                         .padding(vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Off", color = if (noneSelected) VlcAccent else Color.White, fontSize = 14.sp)
-                    if (noneSelected) Icon(Icons.Default.Check, contentDescription = null, tint = VlcAccent, modifier = Modifier.size(18.dp))
+                    Text("Off", color = if (noneSelected) IosBlue else Color.White, fontSize = 14.sp)
+                    if (noneSelected) Icon(Icons.Default.Check, contentDescription = null, tint = IosBlue, modifier = Modifier.size(18.dp))
                 }
                 controller.subtitleTracks.forEach { opt ->
                     HorizontalDivider(color = Color(0x18FFFFFF))
@@ -1288,15 +1264,14 @@ fun StreamXPlayerScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                runCatching { controller.mediaPlayer?.spuTrack = opt.id }
-                                controller.refreshTracks()
+                                controller.selectSubtitleTrack(opt)
                                 showSubtitleSheet = false
                             }
                             .padding(vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(opt.label, color = if (opt.isSelected) VlcAccent else Color.White, fontSize = 14.sp)
-                        if (opt.isSelected) Icon(Icons.Default.Check, contentDescription = null, tint = VlcAccent, modifier = Modifier.size(18.dp))
+                        Text(opt.label, color = if (opt.isSelected) IosBlue else Color.White, fontSize = 14.sp)
+                        if (opt.isSelected) Icon(Icons.Default.Check, contentDescription = null, tint = IosBlue, modifier = Modifier.size(18.dp))
                     }
                 }
                 Spacer(modifier = Modifier.height(22.dp))
@@ -1323,8 +1298,8 @@ fun StreamXPlayerScreen(
                             .padding(vertical = 11.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("${s}x", color = if (selected) VlcAccent else Color.White, fontSize = 14.sp)
-                        if (selected) Icon(Icons.Default.Check, contentDescription = null, tint = VlcAccent, modifier = Modifier.size(18.dp))
+                        Text("${s}x", color = if (selected) IosBlue else Color.White, fontSize = 14.sp)
+                        if (selected) Icon(Icons.Default.Check, contentDescription = null, tint = IosBlue, modifier = Modifier.size(18.dp))
                     }
                     if (idx < speeds.lastIndex) HorizontalDivider(color = Color(0x18FFFFFF))
                 }
@@ -1335,18 +1310,20 @@ fun StreamXPlayerScreen(
 }
 
 /**
- * Isolated seekbar + timestamps so position updates ONLY recompose this tiny section.
+ * Isolated seekbar + timestamps so progress ticks ONLY recompose this tiny section.
  */
 @Composable
-private fun MinimalSeekSection(
-    controller: MinimalVlcController,
+private fun MinimalExoSeekSection(
+    controller: CloudStreamExoController,
     onInteraction: () -> Unit
 ) {
     val dur = controller.totalDurationMs.coerceAtLeast(1L)
     val progress = (controller.currentPositionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+    val buffered = (controller.bufferedPositionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
 
-    MinimalSeekbar(
+    MinimalExoSeekbar(
         progress = progress,
+        buffered = buffered,
         durationMs = controller.totalDurationMs,
         onDragStateChange = { dragging ->
             controller.isDraggingSlider = dragging
@@ -1380,8 +1357,9 @@ private fun MinimalSeekSection(
 }
 
 @Composable
-private fun MinimalSeekbar(
+private fun MinimalExoSeekbar(
     progress: Float,
+    buffered: Float,
     durationMs: Long,
     onDragStateChange: (Boolean) -> Unit,
     onDragPosition: (Long) -> Unit,
@@ -1463,10 +1441,14 @@ private fun MinimalSeekbar(
             val cy = size.height / 2f
             val top = cy - trackHeightPx / 2f
             val radius = CornerRadius(trackHeightPx / 2f, trackHeightPx / 2f)
-            drawRoundRect(Color(0x44FFFFFF), Offset(0f, top), Size(barWidthPx, trackHeightPx), radius)
+            drawRoundRect(Color(0x33FFFFFF), Offset(0f, top), Size(barWidthPx, trackHeightPx), radius)
+            val bufW = (barWidthPx * buffered.coerceIn(0f, 1f)).coerceIn(0f, barWidthPx)
+            if (bufW > 0f) {
+                drawRoundRect(Color(0x66FFFFFF), Offset(0f, top), Size(bufW, trackHeightPx), radius)
+            }
             val playedW = (barWidthPx * displayed).coerceIn(0f, barWidthPx)
             if (playedW > 0f) {
-                drawRoundRect(VlcAccent, Offset(0f, top), Size(playedW, trackHeightPx), radius)
+                drawRoundRect(IosBlue, Offset(0f, top), Size(playedW, trackHeightPx), radius)
             }
             if (isDragging) {
                 drawCircle(Color.White, radius = (trackHeightPx * 1.15f).coerceAtLeast(6f), center = Offset(playedW, cy))
@@ -1476,7 +1458,7 @@ private fun MinimalSeekbar(
 }
 
 @Composable
-private fun MinimalAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+private fun MinimalPlayerAction(icon: ImageVector, label: String, onClick: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -1491,19 +1473,19 @@ private fun MinimalAction(icon: ImageVector, label: String, onClick: () -> Unit)
 }
 
 @Composable
-private fun MinimalButton(label: String, accent: Boolean = false, onClick: () -> Unit) {
+private fun MinimalPlayerButton(label: String, accent: Boolean = false, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .height(38.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(if (accent) VlcAccent else Color(0x28FFFFFF))
+            .background(if (accent) IosBlue else Color(0x28FFFFFF))
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            color = if (accent) Color.Black else Color.White,
+            color = Color.White,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold
         )
@@ -1511,7 +1493,7 @@ private fun MinimalButton(label: String, accent: Boolean = false, onClick: () ->
 }
 
 @Composable
-private fun MinimalToggleChip(
+private fun MinimalPlayerChip(
     label: String,
     selected: Boolean,
     modifier: Modifier = Modifier,
@@ -1521,13 +1503,13 @@ private fun MinimalToggleChip(
         modifier = modifier
             .height(36.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) VlcAccent.copy(alpha = 0.22f) else Color(0x16FFFFFF))
+            .background(if (selected) IosBlue.copy(alpha = 0.24f) else Color(0x16FFFFFF))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            color = if (selected) VlcAccent else Color.White,
+            color = if (selected) IosBlue else Color.White,
             fontSize = 12.5.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
         )

@@ -493,6 +493,11 @@ fun StreamXMainApp() {
                                 sources = screen.sources,
                                 initialPositionMs = screen.initialPos,
                                 allEpisodes = if (isOfflinePlayback) emptyList() else screen.media.episodes,
+                                externalSubtitles = if (isOfflinePlayback) emptyList()
+                                    else app.extensionManager.getCachedSubtitles(screen.media.id, screen.episode.id),
+                                onGetLatestSubtitles = if (isOfflinePlayback) null else {
+                                    { app.extensionManager.getCachedSubtitles(screen.media.id, screen.episode.id) }
+                                },
                                 onPositionUpdate = { posMs, durationMs ->
                                     val now = System.currentTimeMillis()
                                     if (durationMs > 0 && (now - lastSaved.longValue > 4_000 || posMs == 0L)) {

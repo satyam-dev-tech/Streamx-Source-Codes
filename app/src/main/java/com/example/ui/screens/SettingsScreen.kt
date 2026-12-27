@@ -313,7 +313,7 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.height(10.dp))
 
                         Text(
-                            text = "Native streaming client powered by LibVLC 3.6.5 Universal Player (HW/SW decoding, AC-3/E-AC-3/DTS/TrueHD audio, universal seeking), high-speed pooled networking with DNS caching, and background offline downloads.",
+                            text = "iOS Liquid Glass UI powered by CloudStream 3 runtime & Media3 ExoPlayer 1.5.1 + NextLib FFmpeg (SurfaceView, AC-3/E-AC-3/DTS/TrueHD PCM audio, external .cs3 subtitles), grouped CloudStream search, high-speed pooled networking, and background offline downloads.",
                             color = StreamXTextSecondary,
                             fontSize = 13.sp,
                             lineHeight = 18.sp

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -27,8 +28,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Refresh
@@ -89,6 +93,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private data class ProviderSearchSection(
+    val providerId: String,
+    val providerName: String,
+    val items: List<MediaItem>,
+    val latencyMs: Long
+)
+
 @Composable
 fun SearchScreen(
     onNavigateToDetails: (String) -> Unit
@@ -98,12 +109,14 @@ fun SearchScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var providerSections by remember { mutableStateOf<List<ProviderSearchSection>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
     var hasSearched by remember { mutableStateOf(false) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
     var reports by remember { mutableStateOf<List<ProviderSearchReport>>(emptyList()) }
     var completedProviders by remember { mutableIntStateOf(0) }
     var totalProvidersQueried by remember { mutableIntStateOf(0) }
+    var showEmptyProviders by remember { mutableStateOf(false) }
 
     val recentSearches by app.database.searchHistoryDao().getRecentSearches()
         .collectAsState(initial = emptyList())
@@ -126,9 +139,11 @@ fun SearchScreen(
         hasSearched = true
         isSearching = true
         searchResults = emptyList()
+        providerSections = emptyList()
         reports = emptyList()
         completedProviders = 0
-        totalProvidersQueried = registeredProviders.size
+        showEmptyProviders = false
+        totalProvidersQueried = if (selectedProviderId != null) 1 else registeredProviders.size
 
         searchJob = coroutineScope.launch {
             app.database.searchHistoryDao().insertSearch(SearchHistoryEntity(query = trimmed))
@@ -143,7 +158,19 @@ fun SearchScreen(
                         is SearchUpdate.ProviderFinished -> {
                             completedProviders += 1
                             reports = reports + update.report
-                            searchResults = (searchResults + update.items).distinctBy { it.id }
+                            if (update.items.isNotEmpty()) {
+                                val distinctItems = update.items.distinctBy { it.id }
+                                searchResults = (searchResults + distinctItems).distinctBy { it.id }
+                                val section = ProviderSearchSection(
+                                    providerId = update.report.providerId,
+                                    providerName = update.report.providerName,
+                                    items = distinctItems,
+                                    latencyMs = update.report.latencyMs
+                                )
+                                // CloudStream-style live section streaming (sorted as results arrive).
+                                providerSections = (providerSections.filterNot { it.providerId == section.providerId } + section)
+                                    .sortedByDescending { it.items.size }
+                            }
                         }
                         is SearchUpdate.Completed -> {
                             reports = update.reports
@@ -166,6 +193,7 @@ fun SearchScreen(
             searchJob?.cancel()
             hasSearched = false
             searchResults = emptyList()
+            providerSections = emptyList()
             reports = emptyList()
             isSearching = false
         }
@@ -214,6 +242,7 @@ fun SearchScreen(
                             searchQuery = ""
                             hasSearched = false
                             searchResults = emptyList()
+                            providerSections = emptyList()
                         }) {
                             Box(
                                 modifier = Modifier
@@ -372,7 +401,7 @@ fun SearchScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "${registeredProviders.size} provider(s) returned 0 matches.",
+                            text = "${totalProvidersQueried} provider(s) returned 0 matches.",
                             color = StreamXTextSecondary,
                             fontSize = 13.sp
                         )
@@ -425,7 +454,12 @@ fun SearchScreen(
                 }
             }
 
-            searchResults.isNotEmpty() -> {
+            // Single provider selected -> Full 3-column CloudStream drill-down grid
+            selectedProviderId != null && searchResults.isNotEmpty() -> {
+                val activeProviderName = providerSections.firstOrNull { it.providerId == selectedProviderId }?.providerName
+                    ?: registeredProviders.firstOrNull { it.providerId == selectedProviderId }?.name
+                    ?: "Provider"
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -434,18 +468,21 @@ fun SearchScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${searchResults.size} Results" +
+                        text = "$activeProviderName · ${searchResults.size}" +
                             if (isSearching) " · Searching…" else "",
                         color = StreamXTextPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold
                     )
-                    val okCount = reports.count { it.isSuccessful && it.resultCount > 0 }
                     Text(
-                        text = "$okCount source(s)",
-                        color = StreamXGreen,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
+                        text = "All Providers",
+                        color = IosBlue,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { selectedProviderId = null }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
 
@@ -462,6 +499,167 @@ fun SearchScreen(
                             cardWidth = null,
                             onClick = { onNavigateToDetails(item.id) }
                         )
+                    }
+                }
+            }
+
+            // CloudStream 3-style grouped search: horizontal scrolling rows per provider!
+            providerSections.isNotEmpty() -> {
+                val emptyOrFailedReports = remember(reports) {
+                    reports.filter { it.resultCount == 0 || !it.isSuccessful }
+                }
+
+                LazyColumn(
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    item(key = "search_summary_header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${searchResults.size} Results" +
+                                    if (isSearching) " · $completedProviders/$totalProvidersQueried" else "",
+                                color = StreamXTextPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "${providerSections.size} provider(s)",
+                                color = StreamXGreen,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    items(providerSections, key = { it.providerId }) { section ->
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            // CloudStream provider row header (tappable to expand full 3-col grid)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { selectedProviderId = section.providerId }
+                                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = section.providerName,
+                                    color = StreamXTextPrimary,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    color = StreamXSurface,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(0.5.dp, Color(0x22FFFFFF))
+                                ) {
+                                    Text(
+                                        text = "${section.items.size}",
+                                        color = StreamXTextSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.weight(1f))
+                                Text(
+                                    text = "See All",
+                                    color = IosBlue,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "See all from ${section.providerName}",
+                                    tint = IosBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            // Horizontal scrolling poster row for this provider
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(section.items, key = { it.id }) { item ->
+                                    MediaPosterCard(
+                                        item = item,
+                                        cardWidth = 114.dp,
+                                        onClick = { onNavigateToDetails(item.id) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Collapsible footer for providers with 0 matches or errors
+                    if (!isSearching && emptyOrFailedReports.isNotEmpty()) {
+                        item(key = "empty_providers_footer") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(StreamXSurface)
+                                        .clickable { showEmptyProviders = !showEmptyProviders }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "${emptyOrFailedReports.size} other provider(s) had no results",
+                                        color = StreamXTextSecondary,
+                                        fontSize = 12.5.sp
+                                    )
+                                    Icon(
+                                        imageVector = if (showEmptyProviders) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = null,
+                                        tint = StreamXTextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                if (showEmptyProviders) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    emptyOrFailedReports.forEach { rep ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = rep.providerName,
+                                                color = StreamXTextSecondary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                text = if (!rep.isSuccessful) (rep.errorMessage ?: "Failed") else "0 matches",
+                                                color = if (!rep.isSuccessful) StreamXRed else StreamXTextMuted,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -233,7 +233,11 @@ class ExtensionRepositoryManager(
         val loadResult = cs3Manager.loadPlugin(cs3File, manifest)
         if (loadResult.success && loadResult.mainApis.isNotEmpty()) {
             for (api in loadResult.mainApis) {
-                val provider = Cs3ProviderAdapter(api, manifest)
+                val provider = Cs3ProviderAdapter(api, manifest) { mediaId, episodeId, subs ->
+                    if (subs.isNotEmpty()) {
+                        subtitlesCache["$mediaId::$episodeId"] = subs.distinctBy { it.url }
+                    }
+                }
                 registerProvider(provider, "Loaded CS3 plugin ${manifest.name}")
             }
             persistStatus(entity.id, ProviderState.REGISTERED, null, true)
@@ -1196,7 +1200,8 @@ class ExtensionRepositoryManager(
     @Suppress("DEPRECATION")
     private class Cs3ProviderAdapter(
         private val mainApi: MainAPI,
-        private val plugin: CloudStreamPluginManifest
+        private val plugin: CloudStreamPluginManifest,
+        private val onSubtitlesUpdated: (mediaId: String, episodeId: String, List<SubtitleTrack>) -> Unit = { _, _, _ -> }
     ) : ContentProviderPlugin {
         override val id: String get() = plugin.internalName
         override val repoId: String get() = plugin.repoId
@@ -1553,6 +1558,7 @@ class ExtensionRepositoryManager(
                                     isDefault = subtitles.isEmpty()
                                 )
                             )
+                            onSubtitlesUpdated(media.id, episode.id, synchronized(subtitles) { subtitles.toList() })
                         }
                     },
                     callback = { link ->
@@ -1588,6 +1594,7 @@ class ExtensionRepositoryManager(
                                     isDefault = subtitles.isEmpty()
                                 )
                             )
+                            onSubtitlesUpdated(media.id, episode.id, synchronized(subtitles) { subtitles.toList() })
                         }
                     },
                     callback = { link ->
@@ -1622,7 +1629,7 @@ class ExtensionRepositoryManager(
     }
 
     companion object {
-        private const val MAX_CONCURRENT_SEARCHES = 4
+        private const val MAX_CONCURRENT_SEARCHES = 8
         private const val PROVIDER_TIMEOUT_MS = 20_000L
     }
 }
