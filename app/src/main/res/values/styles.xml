@@ -91,10 +91,9 @@
     </style>
 
     <style name="ChipFilled" parent="@style/Widget.Material3.Chip.Filter">
-        <item name="chipBackgroundColor">@color/chip_color</item>
-        <item name="chipStrokeColor">@color/white_transparent_toggle</item>
-        <!--        <item name="chipStrokeColor">@color/transparent</item>-->
-        <item name="chipStrokeWidth">2dp</item>
+        <item name="chipBackgroundColor">#24FFFFFF</item>
+        <item name="chipStrokeColor">#55FFFFFF</item>
+        <item name="chipStrokeWidth">1dp</item>
         <item name="textColor">@color/chip_color_text</item>
         <item name="android:textColor">@color/chip_color_text</item>
         <item name="checkedIconTint">@color/chip_color_text</item>
@@ -113,8 +112,10 @@
     </style>
 
     <style name="ChipFilledSemiTransparent" parent="@style/ChipFilled">
-        <item name="chipBackgroundColor">@color/transparent</item>
-        <item name="chipSurfaceColor">#33FFFFFF</item>
+        <item name="chipBackgroundColor">#1EFFFFFF</item>
+        <item name="chipSurfaceColor">#28FFFFFF</item>
+        <item name="chipStrokeColor">#44FFFFFF</item>
+        <item name="chipStrokeWidth">0.85dp</item>
         <item name="backgroundColor">@color/transparent</item>
         <item name="android:textColor">@color/textColor</item>
         <item name="textColor">@color/textColor</item>
@@ -776,8 +777,9 @@
     </style>
 
     <style name="BlackButton" parent="NiceButton">
-        <item name="strokeColor">?attr/textColor</item>
-        <item name="backgroundTint">?attr/iconGrayBackground</item>
+        <item name="strokeColor">#58FFFFFF</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="backgroundTint">#26FFFFFF</item>
         <item name="iconTint">?attr/textColor</item>
         <item name="android:textColor">?attr/textColor</item>
         <item name="rippleColor">@color/black_button_ripple</item>
@@ -821,7 +823,9 @@
     <style name="ExtendedFloatingActionButton">
         <item name="elevation">0dp</item>
         <item name="android:textStyle">bold</item>
-        <item name="backgroundTint">?attr/primaryGrayBackground</item>
+        <item name="backgroundTint">#2BFFFFFF</item>
+        <item name="strokeColor">#66FFFFFF</item>
+        <item name="strokeWidth">1dp</item>
         <item name="tint">?attr/colorPrimary</item>
         <item name="textColor">?attr/colorPrimary</item>
         <item name="iconTint">?attr/textColor</item>

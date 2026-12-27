@@ -143,13 +143,24 @@ fun StreamXHomeHero(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Minimal circular S▸ glass logo badge
+            // Minimal circular S▸ crystal Liquid Glass logo badge
             Box(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(Color(0x99242428))
-                    .border(0.85.dp, Color(0x38FFFFFF), CircleShape),
+                    .background(Color(0x360C1220))
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0x2EFFFFFF), Color(0x10FFFFFF), Color(0x1EFFFFFF))
+                        )
+                    )
+                    .border(
+                        width = 0.95.dp,
+                        brush = Brush.linearGradient(
+                            listOf(Color(0xCCFFFFFF), Color(0x30FFFFFF), Color(0x99FFFFFF))
+                        ),
+                        shape = CircleShape
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Row(
@@ -204,31 +215,49 @@ fun StreamXHomeHero(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // 2. Segmented Glass Category Switcher (For You | Movies | TV Shows | Anime)
+        // 2. Crystal-Clear Liquid Glass Segmented Switcher (For You | Movies | TV Shows | Anime)
+        val segShape = RoundedCornerShape(percent = 50)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .height(42.dp)
-                .clip(RoundedCornerShape(21.dp))
-                .background(Color(0xBB1C1C20))
-                .border(0.75.dp, Color(0x28FFFFFF), RoundedCornerShape(21.dp))
+                .clip(segShape)
+                .background(Color(0x360C1220))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0x28FFFFFF), Color(0x0EFFFFFF), Color(0x1AFFFFFF))
+                    )
+                )
+                .border(
+                    width = 0.9.dp,
+                    brush = Brush.horizontalGradient(
+                        0.0f to Color(0xCCFFFFFF),
+                        0.20f to Color(0x48FFFFFF),
+                        0.50f to Color(0x28FFFFFF),
+                        0.80f to Color(0x48FFFFFF),
+                        1.0f to Color(0xCCFFFFFF)
+                    ),
+                    shape = segShape
+                )
                 .padding(3.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             HomeCategoryTab.entries.forEach { tab ->
                 val isSelected = tab == selectedTab
                 val pillColor by animateColorAsState(
-                    targetValue = if (isSelected) Color(0xFF3A3A40) else Color.Transparent,
+                    targetValue = if (isSelected) Color(0x36FFFFFF) else Color.Transparent,
                     animationSpec = tween(180),
                     label = "tab_pill_bg"
                 )
+                val borderAlpha = if (isSelected) 0.55f else 0f
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(segShape)
                         .background(pillColor)
+                        .border(0.75.dp, Color.White.copy(alpha = borderAlpha), segShape)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -237,7 +266,7 @@ fun StreamXHomeHero(
                 ) {
                     Text(
                         text = tab.label,
-                        color = if (isSelected) Color.White else Color(0xFFB5B5BC),
+                        color = if (isSelected) Color.White else Color(0xCCFFFFFF),
                         fontSize = 12.5.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1
@@ -408,8 +437,19 @@ fun StreamXHomeHero(
                 modifier = Modifier
                     .size(46.dp)
                     .clip(CircleShape)
-                    .background(Color(0xBB222226))
-                    .border(0.9.dp, Color(0x38FFFFFF), CircleShape)
+                    .background(Color(0x360C1220))
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0x2EFFFFFF), Color(0x10FFFFFF), Color(0x1EFFFFFF))
+                        )
+                    )
+                    .border(
+                        width = 0.95.dp,
+                        brush = Brush.linearGradient(
+                            listOf(Color(0xCCFFFFFF), Color(0x30FFFFFF), Color(0x99FFFFFF))
+                        ),
+                        shape = CircleShape
+                    )
                     .clickable {
                         onBookmarkClick(currentItem) { bookmarkTick++ }
                     },
@@ -465,8 +505,19 @@ private fun HeroCircleIconButton(
         modifier = Modifier
             .size(39.dp)
             .clip(CircleShape)
-            .background(Color(0x99242428))
-            .border(0.8.dp, Color(0x2EFFFFFF), CircleShape)
+            .background(Color(0x360C1220))
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0x2EFFFFFF), Color(0x10FFFFFF), Color(0x1EFFFFFF))
+                )
+            )
+            .border(
+                width = 0.9.dp,
+                brush = Brush.linearGradient(
+                    listOf(Color(0xCCFFFFFF), Color(0x30FFFFFF), Color(0x99FFFFFF))
+                ),
+                shape = CircleShape
+            )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
