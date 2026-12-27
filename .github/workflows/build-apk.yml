@@ -49,33 +49,34 @@ jobs:
           ./gradlew :app:assembleStableRelease --stacktrace
           APK=$(find app/build/outputs/apk/stable/release -name "*.apk" | head -n 1)
           test -n "$APK"
-          cp "$APK" StreamX-v7.3.0-FullLiquidGlass.apk
-          ls -lh StreamX-v7.3.0-FullLiquidGlass.apk
+          cp "$APK" StreamX-v7.4.0-MinimalBrand.apk
+          ls -lh StreamX-v7.4.0-MinimalBrand.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v7.3.0-FullLiquidGlass-apk
-          path: StreamX-v7.3.0-FullLiquidGlass.apk
+          name: StreamX-v7.4.0-MinimalBrand-apk
+          path: StreamX-v7.4.0-MinimalBrand.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v7.3.0-full-liquid-glass"
-          SIZE=$(du -h StreamX-v7.3.0-FullLiquidGlass.apk | cut -f1)
+          TAG="v7.4.0-minimal-brand"
+          SIZE=$(du -h StreamX-v7.4.0-MinimalBrand.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v7.3.0-FullLiquidGlass.apk --clobber
+            gh release upload "$TAG" StreamX-v7.4.0-MinimalBrand.apk --clobber
           else
-            gh release create "$TAG" StreamX-v7.3.0-FullLiquidGlass.apk \
+            gh release create "$TAG" StreamX-v7.4.0-MinimalBrand.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v7.3.0 — Full Liquid Glass App, Safe Insets & Auto-Slide Hero" \
-              --notes "### Full Liquid Glass App + Safe Insets + Auto-Slide Featured Carousel
-          - **App-Wide Crystal-Clear Liquid Glass:** Top bar \`S▸\` badge & circle icon buttons, segmented **For You | Movies | TV Shows | Anime** pill switcher, Bookmark button, Search bar capsules, global filter chips, Details buttons, floating pills, and the 5-tab bottom navigation bar all share cohesive translucent refractive glass surfaces with crisp specular highlights.
-          - **Safe Top & Bottom System Bar Insets:** \`S▸ StreamX\` clears the status bar clock/battery, and the floating glass bottom bar sits cleanly above the Android gesture/3-button navbar.
-          - **Smooth Auto-Sliding Featured Movies:** Hero carousel auto-slides every **3.2 seconds** with live dynamic ambient lighting (pauses while touching/dragging).
-          - **Includes Everything from v7.2.0–v7.2.2:** Instant non-blocking Home load, pre-warmed Details cache (80 entries / 20 min), zero-lag 120 Hz nav bar drag physics, and 100% official CloudStream 3 core.
+              --title "StreamX v7.4.0 — Minimal Logo, Opening Animation, Clear All & Frosted Nav Bar" \
+              --notes "### Minimal Streaming Brand Upgrade + Continue Watching Clear All + Frosted Nav Bar
+          - **Clear All in Continue Watching:** Added a sleek translucent glass **Clear All** pill button right next to **Continue Watching** with confirmation dialog.
+          - **Minimal Opening Animation:** Added a GPU-accelerated cold-start splash animation (\`StreamXSplashOverlay\`) with obsidian backdrop, soft midnight-blue radial glow, smooth \`S▸\` emblem scale reveal, rising **StreamX** wordmark, and electric-blue hairline sweep (plays once per cold start, non-blocking).
+          - **Minimal Professional App Logo:** Replaced launcher icons with a crisp geometric white **S** ribbon + electric-blue **▸** play spark on a deep obsidian/midnight-navy radial adaptive background (plus Android 13+ monochrome themed icon and matching top-left Home badge).
+          - **Balanced Frosted Nav Bar:** Updated only the floating bottom navigation bar to a slightly more translucent smoked frosted glass (\`~68%\` backing) so icons stay sharp and readable over bright posters while keeping the refractive glass rim and smooth 120 Hz drag physics.
+          - **In-App Stream Selector Downloads (No Redirects):** Tapping **Download** on any movie or episode now opens the **in-app stream/quality picker** (\`ACTION_DOWNLOAD_MIRROR\`) instead of auto-downloading the first link, removed the Android battery settings redirect, keeps all downloads strictly inside StreamX, and plays completed downloads **offline inside the app**.
           - APK Size: \`$SIZE\`"
           fi

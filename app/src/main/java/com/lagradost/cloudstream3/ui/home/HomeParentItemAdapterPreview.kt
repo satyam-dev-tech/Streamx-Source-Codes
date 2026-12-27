@@ -788,6 +788,30 @@ class HomeParentItemAdapterPreview(
             resumeHolder.isVisible = resumeWatching.isNotEmpty()
             resumeAdapter.submitList(resumeWatching)
 
+            itemView.findViewById<View>(R.id.home_watch_clear_all)?.apply {
+                isVisible = resumeWatching.isNotEmpty()
+                setOnClickListener { v ->
+                    try {
+                        val ctx = v.context ?: return@setOnClickListener
+                        AlertDialog.Builder(ctx).apply {
+                            setTitle(R.string.clear_history)
+                            setMessage(
+                                ctx.getString(R.string.delete_message).format(
+                                    ctx.getString(R.string.continue_watching)
+                                )
+                            )
+                            setNegativeButton(R.string.cancel) { _, _ -> }
+                            setPositiveButton(R.string.delete) { _, _ ->
+                                viewModel.deleteResumeWatching()
+                            }
+                            show().setDefaultFocus()
+                        }
+                    } catch (t: Throwable) {
+                        logError(t)
+                    }
+                }
+            }
+
             if (
                 binding is FragmentHomeHeadBinding ||
                 binding is FragmentHomeHeadTvBinding &&

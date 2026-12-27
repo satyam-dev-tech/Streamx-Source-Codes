@@ -175,7 +175,7 @@ class EpisodeAdapter(
                                 clickCallback.invoke(
                                     EpisodeClickEvent(
                                         position,
-                                        ACTION_DOWNLOAD_EPISODE,
+                                        ACTION_DOWNLOAD_MIRROR,
                                         item
                                     )
                                 )
@@ -396,7 +396,7 @@ class EpisodeAdapter(
                                 clickCallback.invoke(
                                     EpisodeClickEvent(
                                         position,
-                                        ACTION_DOWNLOAD_EPISODE,
+                                        ACTION_DOWNLOAD_MIRROR,
                                         item
                                     )
                                 )

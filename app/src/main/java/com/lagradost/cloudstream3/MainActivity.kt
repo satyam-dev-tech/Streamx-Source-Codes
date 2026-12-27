@@ -1350,6 +1350,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                 setContent {
                     CloudStreamThemeAppSettings {
                         MainActivityScreen.Content()
+                        com.lagradost.cloudstream3.ui.StreamXSplashOverlay()
                     }
                 }
             }

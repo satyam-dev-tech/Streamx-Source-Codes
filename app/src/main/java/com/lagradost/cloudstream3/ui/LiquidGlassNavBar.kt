@@ -144,13 +144,14 @@ fun LiquidGlassBottomNavBar(
         val pillShape = RoundedCornerShape(percent = 50)
         val outerFill = remember {
             Brush.verticalGradient(
-                0.0f to Color(0x2EFFFFFF),
-                0.28f to Color(0x16FFFFFF),
-                0.68f to Color(0x10101828),
-                1.0f to Color(0x22FFFFFF)
+                0.0f to Color(0x28FFFFFF),
+                0.30f to Color(0x0EFFFFFF),
+                0.70f to Color(0x14080B12),
+                1.0f to Color(0x1EFFFFFF)
             )
         }
-        val outerTintBacking = remember { Color(0x360C1220) }
+        // Balanced frosted translucent glass (~68% smoked backing) so icons stay crisp over any poster.
+        val outerTintBacking = remember { Color(0xAD0D1119) }
         val outerRimBorder = remember {
             Brush.horizontalGradient(
                 0.0f to Color(0xD8FFFFFF),

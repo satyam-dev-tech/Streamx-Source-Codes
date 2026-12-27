@@ -143,12 +143,12 @@ fun StreamXHomeHero(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Minimal circular S▸ crystal Liquid Glass logo badge
+            // Minimal circular StreamX brand mark badge (matches launcher icon & splash)
             Box(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(Color(0x360C1220))
+                    .background(Color(0x550C1220))
                     .background(
                         Brush.verticalGradient(
                             listOf(Color(0x2EFFFFFF), Color(0x10FFFFFF), Color(0x1EFFFFFF))
@@ -163,23 +163,12 @@ fun StreamXHomeHero(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Text(
-                        text = "S",
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Icon(
-                        painter = painterResource(R.drawable.ic_baseline_play_arrow_24),
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(11.dp)
-                    )
-                }
+                Icon(
+                    painter = painterResource(R.drawable.ic_launcher_foreground),
+                    contentDescription = "StreamX",
+                    tint = Color.Unspecified,
+                    modifier = Modifier.size(34.dp)
+                )
             }
 
             Spacer(modifier = Modifier.width(10.dp))
