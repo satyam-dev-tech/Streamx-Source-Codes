@@ -211,9 +211,28 @@ class HomeViewModel : ViewModel() {
 
     private var onGoingLoad: Job? = null
     private var isCurrentlyLoadingName: String? = null
-    private fun loadAndCancel(api: MainAPI) {
+    private var isAutoPickedLoad: Boolean = false
+    private val triedAutoApis: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    private fun pickNextAutoHomeApi(excludeName: String? = null): MainAPI? {
+        if (excludeName != null) triedAutoApis.add(excludeName)
+        if (triedAutoApis.size >= 5) return null
+        val preferred = runCatching {
+            context?.filterProviderByPreferredMedia(hasHomePageIsRequired = true)
+        }.getOrNull().orEmpty()
+        val candidate = preferred.firstOrNull {
+            it.name != noneApi.name && it.hasMainPage && it.name !in triedAutoApis
+        } ?: apis.firstOrNull {
+            it.name != noneApi.name && it.hasMainPage && it.name !in triedAutoApis
+        }
+        if (candidate != null) triedAutoApis.add(candidate.name)
+        return candidate
+    }
+
+    private fun loadAndCancel(api: MainAPI, autoPicked: Boolean = false) {
         //println("loaded ${api.name}")
         onGoingLoad?.cancel()
+        isAutoPickedLoad = autoPicked
         isCurrentlyLoadingName = api.name
         onGoingLoad = load(api)
     }
@@ -396,6 +415,14 @@ class HomeViewModel : ViewModel() {
                     } else {
                         _preview.postValue(Resource.Success((previewResponsesAdded.size < currentShuffledList.size) to previewResponses))
                     }
+                    if (expandable.isEmpty()) {
+                        val fallback = if (isAutoPickedLoad) pickNextAutoHomeApi(excludeName = api.name) else null
+                        if (fallback != null) {
+                            DataStoreHelper.currentHomePage = fallback.name
+                            loadAndCancel(fallback, autoPicked = true)
+                            return@ioSafe
+                        }
+                    }
                     _page.postValue(Resource.Success(expandable))
                 } catch (e: Exception) {
                     _randomItems.postValue(emptyList())
@@ -404,6 +431,12 @@ class HomeViewModel : ViewModel() {
             }
 
             is Resource.Failure -> {
+                val fallback = if (isAutoPickedLoad) pickNextAutoHomeApi(excludeName = api.name) else null
+                if (fallback != null) {
+                    DataStoreHelper.currentHomePage = fallback.name
+                    loadAndCancel(fallback, autoPicked = true)
+                    return@ioSafe
+                }
                 @Suppress("UNNECESSARY_NOT_NULL_ASSERTION")
                 _page.postValue(data!!)
                 @Suppress("UNNECESSARY_NOT_NULL_ASSERTION")
@@ -436,14 +469,21 @@ class HomeViewModel : ViewModel() {
     }
 
     private fun afterPluginsLoaded(forceReload: Boolean) {
-        loadAndCancel(DataStoreHelper.currentHomePage, forceReload)
+        triedAutoApis.clear()
+        val isEmpty = repo == null || repo?.name == noneApi.name ||
+            (page.value as? Resource.Success)?.value.isNullOrEmpty()
+        loadAndCancel(DataStoreHelper.currentHomePage, forceReload || isEmpty)
     }
 
     private fun afterMainPluginsLoaded(unused: Boolean = false) {
-        loadAndCancel(DataStoreHelper.currentHomePage, false)
+        triedAutoApis.clear()
+        val isEmpty = repo == null || repo?.name == noneApi.name ||
+            (page.value as? Resource.Success)?.value.isNullOrEmpty()
+        loadAndCancel(DataStoreHelper.currentHomePage, isEmpty)
     }
 
     private fun reloadHome(unused: Boolean = false) {
+        triedAutoApis.clear()
         loadAndCancel(DataStoreHelper.currentHomePage, true)
     }
 
@@ -504,26 +544,31 @@ class HomeViewModel : ViewModel() {
         fromUI: Boolean = false
     ) =
         ioSafe {
-            //println("trying to load $preferredApiName")
-            // Since plugins are loaded in stages this function can get called multiple times.
-            // The issue with this is that the homepage may be fetched multiple times while the first request is loading
-            // api?.let { expandable[it.name]?.list?.list?.isNotEmpty() } == true
             val currentPage = page.value
-
-            // if we don't need to reload and we have a valid homepage or currently loading the same thing then return
             val currentLoading = isCurrentlyLoadingName
-            if (!forceReload && (currentPage is Resource.Success && currentPage.value.isNotEmpty() || (currentLoading != null && currentLoading == preferredApiName))) {
+            val hasLoadedContent = currentPage is Resource.Success && currentPage.value.isNotEmpty()
+            val isLoadingRealApi = currentLoading != null && currentLoading != noneApi.name && currentLoading == preferredApiName
+            if (!forceReload && (hasLoadedContent || isLoadingRealApi)) {
                 return@ioSafe
             }
 
+            if (forceReload) triedAutoApis.clear()
+
             val api = getApiFromNameNull(preferredApiName)
-            if (preferredApiName == noneApi.name) {
-                // just set to random
-                if (fromUI) DataStoreHelper.currentHomePage = noneApi.name
-                loadAndCancel(noneApi)
+            if (preferredApiName.isNullOrBlank() || preferredApiName == noneApi.name) {
+                if (fromUI && preferredApiName == noneApi.name) {
+                    DataStoreHelper.currentHomePage = noneApi.name
+                    loadAndCancel(noneApi)
+                } else {
+                    val autoApi = pickNextAutoHomeApi()
+                    if (autoApi != null) {
+                        DataStoreHelper.currentHomePage = autoApi.name
+                        loadAndCancel(autoApi, autoPicked = true)
+                    } else {
+                        loadAndCancel(noneApi)
+                    }
+                }
             } else if (preferredApiName == randomApi.name) {
-                // randomize the api, if none exist like if not loaded or not installed
-                // then use nothing
                 val validAPIs = context?.filterProviderByPreferredMedia()
                 if (validAPIs.isNullOrEmpty()) {
                     loadAndCancel(noneApi)
@@ -533,19 +578,19 @@ class HomeViewModel : ViewModel() {
                     if (fromUI) DataStoreHelper.currentHomePage = apiRandom.name
                 }
             } else if (api == null) {
-                // API is not found aka not loaded or removed, post the loading
-                // progress if waiting for plugins, otherwise nothing
-                if (PluginManager.loadedOnlinePlugins || PluginManager.isSafeMode()) {
+                val autoApi = if (!fromUI) pickNextAutoHomeApi() else null
+                if (autoApi != null) {
+                    DataStoreHelper.currentHomePage = autoApi.name
+                    loadAndCancel(autoApi, autoPicked = true)
+                } else if (PluginManager.loadedOnlinePlugins || PluginManager.isSafeMode()) {
                     loadAndCancel(noneApi)
                 } else {
                     _page.postValue(Resource.Loading())
-                    if (preferredApiName != null)
-                        _apiName.postValue(preferredApiName)
+                    _apiName.postValue(preferredApiName)
                 }
             } else {
-                // if the api is found, then set it to it and save key
                 if (fromUI) DataStoreHelper.currentHomePage = api.name
-                loadAndCancel(api)
+                loadAndCancel(api, autoPicked = false)
             }
             reloadAccount()
         }

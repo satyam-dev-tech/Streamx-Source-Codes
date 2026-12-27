@@ -49,33 +49,32 @@ jobs:
           ./gradlew :app:assembleStableRelease --stacktrace
           APK=$(find app/build/outputs/apk/stable/release -name "*.apk" | head -n 1)
           test -n "$APK"
-          cp "$APK" StreamX-v7.1.0-CloudStreamGlass.apk
-          ls -lh StreamX-v7.1.0-CloudStreamGlass.apk
+          cp "$APK" StreamX-v7.1.1-CloudStreamGlass.apk
+          ls -lh StreamX-v7.1.1-CloudStreamGlass.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v7.1.0-CloudStreamGlass-apk
-          path: StreamX-v7.1.0-CloudStreamGlass.apk
+          name: StreamX-v7.1.1-CloudStreamGlass-apk
+          path: StreamX-v7.1.1-CloudStreamGlass.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v7.1.0-cloudstream-glass"
-          SIZE=$(du -h StreamX-v7.1.0-CloudStreamGlass.apk | cut -f1)
+          TAG="v7.1.1-cloudstream-home-fix"
+          SIZE=$(du -h StreamX-v7.1.1-CloudStreamGlass.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v7.1.0-CloudStreamGlass.apk --clobber
+            gh release upload "$TAG" StreamX-v7.1.1-CloudStreamGlass.apk --clobber
           else
-            gh release create "$TAG" StreamX-v7.1.0-CloudStreamGlass.apk \
+            gh release create "$TAG" StreamX-v7.1.1-CloudStreamGlass.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v7.1.0 — CloudStream 3 + Dynamic Home Glow & Liquid Glass Nav" \
-              --notes "### Official CloudStream 3 (v4.9.1) + Custom Home & Liquid Glass Navigation
-          - **Dynamic Home Ambient Lighting + Featured Movie Poster Card:** Home hero carousel showcases a crisp rounded movie poster card above a softly blended backdrop, auto-rotates every \`5.5s\`, and extracts dominant/vibrant colors via **Coil 3 + Palette + LRU Cache** to smoothly crossfade the background ambient lighting behind the poster every time it changes.
-          - **Floating iOS Liquid Glass Bottom Navigation Bar:** Translucent dark glass pill with specular rim border, **120 Hz spring-physics sliding capsule**, **tap & hold-to-drag** switching with haptics, zero muddy outer shadows, and automatic hide/show synced to CloudStream's \`NavController\`.
-          - **100% Untouched CloudStream 3 Core:** Tapping any movie poster opens the **exact official CloudStream 3 movie details page**, plus full official CloudStream player (\`Media3 1.11.1\` + NextLib FFmpeg + \`libass\`), repo/extension manager, settings, search, library, and WorkManager downloads.
-          - **Optimized Non-Debuggable Release APK:** \`assembleStableRelease\` (\`isDebuggable = false\`), GPL-3.0 \`LICENSE\` included.
+              --title "StreamX v7.1.1 — Auto-Load Repo Movies on Home & Remove None Button" \
+              --notes "### Fixed Empty Home After Adding Repo & Removed Bottom-Right None Button
+          - **Auto-Load Movies on Home After Installing Repos:** Previously CloudStream defaulted Home to \`None\` even after extensions were installed. Now \`HomeViewModel\` automatically picks a real installed provider with a homepage as soon as extensions load, retries up to 5 providers if one returns empty or fails, and refreshes Home immediately when \`afterPluginsLoadedEvent\` fires.
+          - **Removed Bottom-Right \`None\` Option:** Permanently hid \`home_api_fab\` on the Home screen and removed its scroll shrink/extend calls.
+          - **Preserved Everything from v7.1.0:** Dynamic Home ambient lighting, featured auto-rotating movie poster card, floating iOS Liquid Glass bottom navigation bar, and 100% official CloudStream 3 details page, player, repo manager, settings, search, library, and downloads.
           - APK Size: \`$SIZE\`"
           fi
