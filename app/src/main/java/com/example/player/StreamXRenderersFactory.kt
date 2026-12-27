@@ -34,7 +34,10 @@ import kotlin.math.roundToInt
  * - **Downmixer:** Cleanly folds 3+ / 5.1 / 7.1 surround PCM into loud, clipping-free 2.0 stereo PCM.
  * - **Video:** Keeps hardware MediaCodec FIRST for smooth 4K 60fps HDR playback, with FFmpeg as fallback.
  */
-class StreamXRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
+class StreamXRenderersFactory(
+    context: Context,
+    private val enableFfmpegAudioFirst: Boolean = true
+) : DefaultRenderersFactory(context) {
 
     init {
         setExtensionRendererMode(EXTENSION_RENDERER_MODE_ON)
@@ -65,18 +68,20 @@ class StreamXRenderersFactory(context: Context) : DefaultRenderersFactory(contex
         out: ArrayList<Renderer>
     ) {
         var insertedFfmpeg = false
-        try {
-            if (FfmpegLibrary.isAvailable()) {
-                // Insert FFmpeg audio decoder FIRST (index 0) so it ALWAYS wins for AC3/EAC3/DTS/TrueHD/5.1.
-                val ffmpegAudio = FfmpegAudioRenderer(eventHandler, eventListener, audioSink)
-                out.add(0, ffmpegAudio)
-                insertedFfmpeg = true
-                Log.i(TAG, "FFmpeg audio renderer placed FIRST (v${FfmpegLibrary.getVersion()})")
-            } else {
-                Log.w(TAG, "FFmpeg native library unavailable; falling back to MediaCodec audio")
+        if (enableFfmpegAudioFirst) {
+            try {
+                if (FfmpegLibrary.isAvailable()) {
+                    // Insert FFmpeg audio decoder FIRST (index 0) so it ALWAYS wins for AC3/EAC3/DTS/TrueHD/5.1.
+                    val ffmpegAudio = FfmpegAudioRenderer(eventHandler, eventListener, audioSink)
+                    out.add(0, ffmpegAudio)
+                    insertedFfmpeg = true
+                    Log.i(TAG, "FFmpeg audio renderer placed FIRST (v${FfmpegLibrary.getVersion()})")
+                } else {
+                    Log.w(TAG, "FFmpeg native library unavailable; falling back to MediaCodec audio")
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed to instantiate FfmpegAudioRenderer: ${t.message}", t)
             }
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to instantiate FfmpegAudioRenderer: ${t.message}", t)
         }
 
         val startIndex = out.size
@@ -159,6 +164,11 @@ private class StereoDownmixAudioProcessor : BaseAudioProcessor() {
         if (!inputBuffer.hasRemaining()) return
         val channels = inputAudioFormat.channelCount
         if (channels <= 2) return
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
+            inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT
+        ) {
+            return
+        }
 
         val bytesPerSample = if (inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT) 4 else 2
         val frameSizeIn = channels * bytesPerSample

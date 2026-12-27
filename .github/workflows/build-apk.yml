@@ -57,45 +57,38 @@ jobs:
       - name: Build Debug APK
         run: |
           gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
-          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v4.5.0-ProductionOptimized.apk
-          ls -lh StreamX-v4.5.0-ProductionOptimized.apk
+          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v4.6.0-PremiumPlayer.apk
+          ls -lh StreamX-v4.6.0-PremiumPlayer.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v4.5.0-ProductionOptimized-apk
-          path: StreamX-v4.5.0-ProductionOptimized.apk
+          name: StreamX-v4.6.0-PremiumPlayer-apk
+          path: StreamX-v4.6.0-PremiumPlayer.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v4.5.0-production-optimized"
-          SIZE=$(du -h StreamX-v4.5.0-ProductionOptimized.apk | cut -f1)
+          TAG="v4.6.0-premium-player"
+          SIZE=$(du -h StreamX-v4.6.0-PremiumPlayer.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v4.5.0-ProductionOptimized.apk --clobber
+            gh release upload "$TAG" StreamX-v4.6.0-PremiumPlayer.apk --clobber
           else
-            gh release create "$TAG" StreamX-v4.5.0-ProductionOptimized.apk \
+            gh release create "$TAG" StreamX-v4.6.0-PremiumPlayer.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v4.5.0 — Stabilized Turbo Downloads & Production Optimization" \
-              --notes "### Key Fixes & Optimizations in v4.5.0
-          - **Stabilized High-Speed Download Engine ([DownloadManager.kt], [StreamXNetwork.kt]):**
-            - Dedicated isolated \`downloadPool\` (24 idle keep-alive sockets), larger dispatcher (\`48/24\`), and \`45s\` readTimeout so dead half-open sockets recover quickly instead of stalling for 90s.
-            - **Dynamic work-stealing chunk queue** (\`4–8 MB\` chunks, default **6x** / up to **8x** workers, removed old 4x cap) with **512 KB write coalescing buffers** (cutting \`pwrite64\` syscalls ~64–128x).
-            - **Zero-loss adaptive retries:** 6x exponential backoff with jitter + shared \`429/503\` throttling; preserves already-downloaded bytes on transient failures instead of deleting and resetting to 0%.
-            - Fixed \`probeServer()\` so CDNs omitting \`Accept-Ranges\` on \`HEAD\` still get probed via 1-byte \`GET Range: bytes=0-0\`, unlocking parallel downloads.
-            - **Continuous sliding-window HLS (\`.m3u8\`) pipeline** eliminates batch head-of-line stalling while bounding memory (\`concurrency * 2\`).
-            - **2.5s rolling speed window**, atomic \`.meta.tmp -> .meta\` saves, and pre-flight \`StatFs\` insufficient-storage guard.
-          - **Performance, Memory & Stability Audit:**
-            - Isolated \`HomeAmbientBackdrop\` in \`HomeScreen.kt\` so 120 Hz hero color transitions cause **0 HomeScreen recompositions**.
-            - Replaced unbounded \`ConcurrentHashMap\` in \`PosterAmbientColorExtractor\` with bounded \`LruCache(128)\`.
-            - Added \`onTrimMemory\` / \`onLowMemory\` image cache trimming in \`StreamXApp\` (never touches downloads).
-            - Remembered bounded \`320x480\` \`ImageRequest\`s and GPU-only \`graphicsLayer\` scale reads in \`MediaPosterCard\`.
-            - Added duplicate-tap / 180ms rapid-navigation guard and zero-recomposition edge swipe-back in \`MainActivity\`.
-            - Fixed concurrent \`_providerStatuses\` overwrite race in \`ExtensionRepositoryManager\` using atomic \`update\`.
-            - Added reduced-motion (\`ANIMATOR_DURATION_SCALE == 0\`) support in \`StreamXSplashOverlay\`.
-          - **Verified in CI:** Deterministic unit tests (\`DownloadManagerLogicTest\`, \`PlayerSeekMathTest\`, \`ExampleUnitTest\`) + full debug APK build.
+              --title "StreamX v4.6.0 — Premium Universal Player Fix" \
+              --notes "### Fixed & Upgraded in v4.6.0
+          - **Fixed \`ProgressiveRangeInterceptor\` breaking video proxies & extensionless HLS:** Only injects \`Range: bytes=0-\` on explicit progressive extensions (\`.mp4\`, \`.mkv\`, \`.webm\`, \`.mov\`, \`.m4v\`, \`.avi\`, \`.ts\`) and retries without \`Range\` on HTTP \`400/403/405/416/500/501/502\`.
+          - **Smart Tri-Path Auto-Recovery Player:**
+            1. Header sanitizer + automatic minimal-header retry on HTTP \`400/403\`.
+            2. Automatic extensionless **HLS** detection & \`PARSING_CONTAINER_UNSUPPORTED\` → \`HlsMediaSource\` retry inside ExoPlayer.
+            3. Automatic handoff to **LibVLC 3.6.5 (\`TextureView\` mode)** — eliminates Compose \`SurfaceView\` black-screen issues and removes unsupported \`:http-header\` option.
+            4. Automatic fallback to next backup source & fresh signed-URL refresh.
+            5. One-tap **Open External Player** button (VLC / MX Player / Just Player) on the error overlay for any stubborn HTTP stream.
+          - **Premium Playback UX:** Faster first frame (\`800ms\` target), **18s stuck-buffer watchdog**, **hold-for-2x speed** gesture, black shutter (no flash), hardened \`StereoDownmixAudioProcessor\`, and full diagnostic error readout.
+          - Includes all v4.5.0 turbo background download & performance optimizations.
           - APK Size: \`$SIZE\`"
           fi

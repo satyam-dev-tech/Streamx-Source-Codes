@@ -222,7 +222,58 @@ private fun qualityRank(quality: String): Int {
     }
 }
 
-private fun buildMedia3Item(source: StreamSource): Media3Item {
+private fun isLikelyHlsUrl(rawUrl: String, format: String): Boolean {
+    val fmt = format.lowercase()
+    val lower = rawUrl.lowercase()
+    val path = lower.substringBefore('?').substringBefore('#')
+    return fmt.contains("hls") ||
+        path.endsWith(".m3u8") ||
+        lower.contains(".m3u8?") ||
+        path.contains("/hls/") ||
+        path.endsWith("/playlist") ||
+        path.endsWith("/master")
+}
+
+private fun sanitizeHeaderValue(value: String): String {
+    val trimmed = value.trim()
+    if (trimmed.isEmpty()) return ""
+    val sb = StringBuilder(trimmed.length)
+    for (ch in trimmed) {
+        if (ch.code in 0x20..0x7E) sb.append(ch)
+    }
+    return sb.toString().trim()
+}
+
+private fun openInExternalPlayer(context: Context, source: StreamSource, title: String): Boolean {
+    val raw = source.url.trim().let { if (it.startsWith("//")) "https:$it" else it }
+    if (!raw.startsWith("http://", true) && !raw.startsWith("https://", true)) return false
+    return runCatching {
+        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+            setDataAndType(Uri.parse(raw), "video/*")
+            putExtra("title", title)
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            val headerArr = ArrayList<String>()
+            source.headers.forEach { (k, v) ->
+                val ck = k.trim()
+                val cv = sanitizeHeaderValue(v)
+                if (ck.isNotBlank() && cv.isNotBlank()) {
+                    headerArr.add(ck)
+                    headerArr.add(cv)
+                }
+            }
+            if (headerArr.isNotEmpty()) {
+                putExtra("headers", headerArr.toTypedArray())
+            }
+        }
+        val chooser = android.content.Intent.createChooser(intent, "Play with external player").apply {
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+        true
+    }.getOrDefault(false)
+}
+
+private fun buildMedia3Item(source: StreamSource, forceHls: Boolean = false): Media3Item {
     var rawUrl = source.url.trim()
     if (rawUrl.startsWith("//")) rawUrl = "https:$rawUrl"
     val uri = if (rawUrl.startsWith("/")) {
@@ -233,11 +284,9 @@ private fun buildMedia3Item(source: StreamSource): Media3Item {
 
     val lower = rawUrl.lowercase()
     val fmt = source.format.lowercase()
-    // Only force container MIME when explicitly HLS/DASH; let Media3 sniff progressive streams
-    // (many extensionless proxy URLs are MKV/TS/HLS even when labeled "MP4").
     val mimeType = when {
-        fmt.contains("hls") || lower.contains(".m3u8") -> MimeTypes.APPLICATION_M3U8
-        fmt.contains("dash") || lower.contains(".mpd") -> MimeTypes.APPLICATION_MPD
+        forceHls || isLikelyHlsUrl(rawUrl, fmt) -> MimeTypes.APPLICATION_M3U8
+        fmt.contains("dash") || lower.substringBefore('?').endsWith(".mpd") -> MimeTypes.APPLICATION_MPD
         else -> null
     }
 
@@ -250,28 +299,40 @@ private fun buildMedia3Item(source: StreamSource): Media3Item {
     return builder.build()
 }
 
-private fun buildDataSourceFactory(context: Context, source: StreamSource): DataSource.Factory {
+private fun buildDataSourceFactory(
+    context: Context,
+    source: StreamSource,
+    minimalHeaders: Boolean = false
+): DataSource.Factory {
     val rawUrl = source.url.trim()
     if (rawUrl.startsWith("/") || rawUrl.startsWith("file://")) {
         return DefaultDataSource.Factory(context)
     }
 
+    val defaultUa =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     val userAgent = source.headers.entries
-        .firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
-        ?: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        .firstOrNull { it.key.equals("user-agent", ignoreCase = true) }
+        ?.value?.let { sanitizeHeaderValue(it) }
+        ?.takeIf { it.isNotBlank() }
+        ?: defaultUa
 
     val defaultHeaders = HashMap<String, String>()
-    source.headers.forEach { (k, v) ->
-        val lower = k.lowercase()
-        // Never forward stale hop-by-hop / range / length headers that break redirects or seeking.
-        if (lower != "user-agent" && lower != "host" && lower != "range" &&
-            lower != "content-length" && lower != "accept-encoding"
-        ) {
-            defaultHeaders[k] = v
+    if (!minimalHeaders) {
+        source.headers.forEach { (rawK, rawV) ->
+            val k = rawK.trim()
+            val v = sanitizeHeaderValue(rawV)
+            val lower = k.lowercase()
+            if (k.isNotBlank() && v.isNotBlank() &&
+                lower != "user-agent" && lower != "host" && lower != "range" &&
+                lower != "content-length" && lower != "accept-encoding" && lower != "accept"
+            ) {
+                defaultHeaders[k] = v
+            }
         }
     }
-    // Critical for HTTP Range (206 Partial Content) seeking: prevents transparent gzip compression
-    // from corrupting byte offsets / Content-Length and bouncing seeks back to 0:00.
+    defaultHeaders["Accept"] = "*/*"
+    // Prevents transparent gzip compression from breaking byte offsets / Range seeking.
     defaultHeaders["Accept-Encoding"] = "identity"
 
     val okHttpFactory = OkHttpDataSource.Factory(StreamXNetwork.streamClient)
@@ -335,8 +396,11 @@ fun StreamXPlayerScreen(
     }
     val attemptedIds = remember(episode.id) { mutableSetOf<String>() }
     val retriedUrls = remember(episode.id) { mutableSetOf<String>() }
+    val forcedHlsUrls = remember(episode.id) { mutableSetOf<String>() }
+    val minimalHeaderUrls = remember(episode.id) { mutableSetOf<String>() }
     val vlcRetriedUrls = remember(episode.id) { mutableSetOf<String>() }
     val vlcFailedUrls = remember(episode.id) { mutableSetOf<String>() }
+    var isHolding2x by remember { mutableStateOf(false) }
 
     var activeEngine by remember(episode.id) { mutableStateOf(StreamEngine.EXO) }
     var vlcInstance by remember { mutableStateOf<LibVLC?>(null) }
@@ -408,9 +472,9 @@ fun StreamXPlayerScreen(
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 50_000,
-                /* bufferForPlaybackMs = */ 1_000,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_500
+                /* maxBufferMs = */ 60_000,
+                /* bufferForPlaybackMs = */ 800,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_000
             )
             // 64 MB buffer keeps 4K silky smooth without GC stalls on mobile RAM
             .setTargetBufferBytes(64 * 1024 * 1024)
@@ -535,7 +599,7 @@ fun StreamXPlayerScreen(
         runCatching { exoPlayer.pause() }
         runCatching { exoPlayer.stop() }
         activeEngine = StreamEngine.VLC
-        showGesture("Seeking with VLC engine…", Icons.Default.Refresh)
+        showGesture("Switching to VLC engine…", Icons.Default.Refresh)
         loadSourceVlcRef(source, targetMs)
     }
 
@@ -561,7 +625,6 @@ fun StreamXPlayerScreen(
             isBuffering = true
             runCatching {
                 mp.time = clamped
-                // If VLC reports length but time stayed near 0, also nudge via proportional position
                 if (dur > 0L && clamped >= 10_000L && mp.time < 3_000L) {
                     mp.position = (clamped.toFloat() / dur.toFloat()).coerceIn(0f, 0.995f)
                 }
@@ -583,7 +646,6 @@ fun StreamXPlayerScreen(
                 controlsHideKey = System.currentTimeMillis()
                 return
             }
-            // VLC already failed on this exact URL: still attempt native seek rather than hard-blocking
             exoPlayer.seekTo(clamped)
             showGesture("Host does not support skipping", Icons.Default.Refresh)
             controlsHideKey = System.currentTimeMillis()
@@ -646,26 +708,27 @@ fun StreamXPlayerScreen(
             }
             media.setHWDecoderEnabled(true, false)
             if (!isLocalFile) {
-                val lower = rawUrl.lowercase()
-                val fmt = source.format.lowercase()
-                when {
-                    fmt.contains("hls") || lower.contains(".m3u8") -> media.addOption(":demux=hls")
-                    fmt.contains("dash") || lower.contains(".mpd") -> media.addOption(":demux=dash")
+                val pathOnly = rawUrl.lowercase().substringBefore('?').substringBefore('#')
+                if (pathOnly.endsWith(".m3u8")) {
+                    media.addOption(":demux=hls")
+                } else if (pathOnly.endsWith(".mpd")) {
+                    media.addOption(":demux=dash")
                 }
-                media.addOption(":http-reconnect=true")
                 media.addOption(":network-caching=2000")
 
                 val userAgent = source.headers.entries
-                    .firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
+                    .firstOrNull { it.key.equals("user-agent", ignoreCase = true) }
+                    ?.value?.let { sanitizeHeaderValue(it) }
+                    ?.takeIf { it.isNotBlank() }
                     ?: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
                 media.addOption(":http-user-agent=$userAgent")
 
-                source.headers.forEach { (key, value) ->
-                    when (key.lowercase()) {
-                        "user-agent", "host", "range", "content-length", "accept-encoding" -> {}
-                        "referer" -> media.addOption(":http-referrer=$value")
-                        else -> media.addOption(":http-header=$key: $value")
-                    }
+                val referer = source.headers.entries
+                    .firstOrNull { it.key.equals("referer", ignoreCase = true) }
+                    ?.value?.let { sanitizeHeaderValue(it) }
+                    ?.takeIf { it.isNotBlank() }
+                if (referer != null) {
+                    media.addOption(":http-referrer=$referer")
                 }
             }
 
@@ -687,7 +750,12 @@ fun StreamXPlayerScreen(
         }
     }
 
-    fun loadSourceExo(source: StreamSource, seekPosMs: Long) {
+    fun loadSourceExo(
+        source: StreamSource,
+        seekPosMs: Long,
+        forceHls: Boolean = forcedHlsUrls.contains(source.url),
+        minimalHeaders: Boolean = minimalHeaderUrls.contains(source.url)
+    ) {
         StreamXPlayerLogger.logInit(source)
         playbackError = null
         isBuffering = true
@@ -698,24 +766,22 @@ fun StreamXPlayerScreen(
         lastSeekBounceTargetMs = -1L
 
         try {
-            val dataSourceFactory = buildDataSourceFactory(context, source)
-            val mediaItem = buildMedia3Item(source)
+            val dataSourceFactory = buildDataSourceFactory(context, source, minimalHeaders = minimalHeaders)
+            val mediaItem = buildMedia3Item(source, forceHls = forceHls)
             val errorPolicy = DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 4)
-            // Keep constant-bitrate seeking ONLY as fallback when a file lacks an index (never force
-            // it over VBR MP4/MKV cues, which can land in invalid bytes and bounce back to 0:00).
             val extractorsFactory = DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
                 .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES)
             val lower = source.url.lowercase()
             val fmt = source.format.lowercase()
             val mediaSource = when {
-                fmt.contains("hls") || lower.contains(".m3u8") -> {
+                forceHls || isLikelyHlsUrl(source.url, fmt) -> {
                     HlsMediaSource.Factory(dataSourceFactory)
                         .setAllowChunklessPreparation(true)
                         .setLoadErrorHandlingPolicy(errorPolicy)
                         .createMediaSource(mediaItem)
                 }
-                fmt.contains("dash") || lower.contains(".mpd") -> {
+                fmt.contains("dash") || lower.substringBefore('?').endsWith(".mpd") -> {
                     DashMediaSource.Factory(dataSourceFactory)
                         .setLoadErrorHandlingPolicy(errorPolicy)
                         .createMediaSource(mediaItem)
@@ -742,7 +808,7 @@ fun StreamXPlayerScreen(
             exoPlayer.playWhenReady = true
         } catch (e: Exception) {
             StreamXPlayerLogger.logError("Failed to prepare ${source.id}", e)
-            playbackError = e.localizedMessage ?: "Failed to load stream."
+            playbackError = "${e.javaClass.simpleName}: ${e.localizedMessage ?: "Failed to load stream."}"
             isBuffering = false
         }
     }
@@ -755,7 +821,7 @@ fun StreamXPlayerScreen(
         }
     }
 
-    loadSourceExoRef = ::loadSourceExo
+    loadSourceExoRef = { s, p -> loadSourceExo(s, p) }
     loadSourceVlcRef = ::loadSourceVlc
 
     fun pickBestSource(candidates: List<StreamSource>): StreamSource? {
@@ -796,8 +862,32 @@ fun StreamXPlayerScreen(
     fun tryFallback(error: PlaybackException) {
         val current = selectedSource
         val resumeAt = maxOf(safeCurrentPositionMs(), currentPositionMs).coerceAtLeast(0L)
+        val diag = current?.let { StreamXNetwork.getStreamDiag(it.url) }
 
-        // Retry once on the exact same URL for transient network resets before abandoning it.
+        // 1. Auto-retry once with minimal headers on HTTP 400/403 (many CDNs reject stale Referer/Cookie headers).
+        if (current != null &&
+            error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
+            (diag?.statusCode == 400 || diag?.statusCode == 403 || current.headers.isNotEmpty()) &&
+            minimalHeaderUrls.add(current.url)
+        ) {
+            StreamXPlayerLogger.logFallback(current.id, current.id, "minimal-headers retry (${error.errorCodeName})")
+            loadSourceExo(current, resumeAt, minimalHeaders = true)
+            return
+        }
+
+        // 2. Auto-retry extensionless HLS playlists detected as unsupported progressive containers.
+        if (current != null &&
+            error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED &&
+            !isLikelyHlsUrl(current.url, current.format) &&
+            forcedHlsUrls.add(current.url)
+        ) {
+            StreamXPlayerLogger.logFallback(current.id, current.id, "HLS retry (${error.errorCodeName})")
+            showGesture("Trying HLS stream mode…", Icons.Default.Refresh)
+            loadSourceExo(current, resumeAt, forceHls = true)
+            return
+        }
+
+        // 3. Retry once on the exact same URL for transient network resets before abandoning it.
         val isTransientNet = error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
@@ -808,7 +898,7 @@ fun StreamXPlayerScreen(
             return
         }
 
-        // For container/demux/decoder failures, hand the exact URL to LibVLC before skipping source!
+        // 4. For container/demux/decoder/audio failures, hand the exact URL to LibVLC (TextureView)!
         val isFormatOrDecoderError = error.errorCodeName.startsWith("ERROR_CODE_PARSING") ||
             error.errorCodeName.startsWith("ERROR_CODE_DECODER") ||
             error.errorCodeName.startsWith("ERROR_CODE_AUDIO_TRACK")
@@ -817,6 +907,7 @@ fun StreamXPlayerScreen(
             return
         }
 
+        // 5. Try the next available backup stream.
         if (current != null) attemptedIds.add(current.url)
         val next = pickBestSource(liveSources)
         if (next != null) {
@@ -827,7 +918,11 @@ fun StreamXPlayerScreen(
             showGesture("Refreshing links…", Icons.Default.Refresh)
             refreshFreshSources()
         } else if (!isResolving) {
-            playbackError = "Unable to play this video (${error.errorCodeName}). Try another source."
+            val detail = buildString {
+                append(error.errorCodeName)
+                if (diag != null) append(" · HTTP ${diag.statusCode}")
+            }
+            playbackError = "Playback failed ($detail). Try VLC, another source, or External Player."
             isBuffering = false
         }
     }
@@ -1005,7 +1100,8 @@ fun StreamXPlayerScreen(
         val mp = vlcPlayer ?: return@DisposableEffect onDispose {}
         val layout = vlcLayout
         if (layout != null) {
-            runCatching { mp.attachViews(layout, null, true, false) }
+            // useTextureView = true avoids SurfaceView black-screen bugs inside Compose AnimatedContent.
+            runCatching { mp.attachViews(layout, null, true, true) }
             applyVlcScale(mp, currentResizeMode)
         }
         val listener = VlcMediaPlayer.EventListener { event ->
@@ -1192,6 +1288,30 @@ fun StreamXPlayerScreen(
         }
     }
 
+    // Stuck-buffering watchdog: auto-recover if a stream stalls continuously for 18s.
+    LaunchedEffect(isBuffering, hasStartedPlayback, playbackError, selectedSource?.url, activeEngine, isDraggingSlider) {
+        if (hasStartedPlayback && isBuffering && playbackError == null && !isDraggingSlider) {
+            delay(18_000L)
+            val cur = selectedSource
+            if (cur != null && isBuffering && playbackError == null) {
+                val resumeAt = maxOf(safeCurrentPositionMs(), currentPositionMs)
+                if (activeEngine == StreamEngine.EXO && !vlcFailedUrls.contains(cur.url)) {
+                    switchToVlcEngine(cur, resumeAt, "Buffering timeout (18s)")
+                } else {
+                    attemptedIds.add(cur.url)
+                    val next = pickBestSource(liveSources)
+                    if (next != null) {
+                        showGesture("Stream stalled, trying ${next.quality}…", Icons.Default.Refresh)
+                        activeEngine = StreamEngine.EXO
+                        loadSourceExo(next, resumeAt)
+                    } else if (!hasRefreshedStaleSources && onForceRefreshSourcesStreaming != null) {
+                        refreshFreshSources()
+                    }
+                }
+            }
+        }
+    }
+
     // Auto-hide controls after 3.8s (paused smoothly while scrubbing the seekbar)
     LaunchedEffect(showControls, controlsHideKey, isPlaying, isDraggingSlider) {
         if (showControls && isPlaying && !isLocked && !isDraggingSlider &&
@@ -1224,6 +1344,7 @@ fun StreamXPlayerScreen(
             AndroidView(
                 factory = { ctx ->
                     VLCVideoLayout(ctx).apply {
+                        keepScreenOn = true
                         layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
@@ -1245,6 +1366,9 @@ fun StreamXPlayerScreen(
                     PlayerView(ctx).apply {
                         player = exoPlayer
                         useController = false
+                        keepScreenOn = true
+                        setShutterBackgroundColor(android.graphics.Color.BLACK)
+                        setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                         resizeMode = currentResizeMode.resizeMode
                         layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1253,6 +1377,9 @@ fun StreamXPlayerScreen(
                     }
                 },
                 update = { view ->
+                    if (view.player !== exoPlayer) {
+                        view.player = exoPlayer
+                    }
                     if (view.resizeMode != currentResizeMode.resizeMode) {
                         view.resizeMode = currentResizeMode.resizeMode
                     }
@@ -1261,15 +1388,36 @@ fun StreamXPlayerScreen(
             )
         }
 
-        // Gesture capture layer: tap to toggle controls, double-tap left/right ±10s, vertical swipe brightness/volume
+        // Gesture capture layer: tap controls, double-tap ±10s, long-press 2x speed, vertical brightness/volume
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(isLocked) {
                     detectTapGestures(
                         onTap = {
+                            if (isHolding2x) {
+                                isHolding2x = false
+                                exoPlayer.setPlaybackSpeed(currentSpeed)
+                                runCatching { vlcPlayer?.rate = currentSpeed }
+                                return@detectTapGestures
+                            }
                             showControls = !showControls
                             controlsHideKey = System.currentTimeMillis()
+                        },
+                        onLongPress = {
+                            if (isLocked || !hasStartedPlayback || playbackError != null) return@detectTapGestures
+                            isHolding2x = true
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            exoPlayer.setPlaybackSpeed(2.0f)
+                            runCatching { vlcPlayer?.rate = 2.0f }
+                        },
+                        onPress = {
+                            tryAwaitRelease()
+                            if (isHolding2x) {
+                                isHolding2x = false
+                                exoPlayer.setPlaybackSpeed(currentSpeed)
+                                runCatching { vlcPlayer?.rate = currentSpeed }
+                            }
                         },
                         onDoubleTap = { offset ->
                             if (isLocked) return@detectTapGestures
@@ -1325,7 +1473,26 @@ fun StreamXPlayerScreen(
                 }
         )
 
-        // Lightweight instant loading spinner (replaces laggy Skip Loading section)
+        // Sleek 2x Hold Speed Indicator Badge
+        if (isHolding2x) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 18.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xCC1C1C1E))
+                    .border(0.75.dp, IosGlassBorderBrush, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Icon(Icons.Default.Speed, contentDescription = null, tint = IosOrange, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("2× Speed", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        // Lightweight instant loading spinner
         val showInitialLoading = !hasStartedPlayback && playbackError == null
         if (showInitialLoading) {
             Box(
@@ -1362,12 +1529,14 @@ fun StreamXPlayerScreen(
             )
         }
 
-        // Error overlay with Retry
+        // Diagnostic Error Overlay with Retry, Engine Switch, Source Switch & External Player
         if (playbackError != null) {
+            val activeErrSrc = selectedSource ?: liveSources.firstOrNull()
+            val errDiag = activeErrSrc?.let { StreamXNetwork.getStreamDiag(it.url) }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xCC000000)),
+                    .background(Color(0xD8000000)),
                 contentAlignment = Alignment.Center
             ) {
                 Column(
@@ -1378,19 +1547,34 @@ fun StreamXPlayerScreen(
                         text = playbackError ?: "Playback error",
                         color = StreamXTextPrimary,
                         fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.SemiBold
                     )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (activeErrSrc != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = buildString {
+                                append("${activeEngine.label} · ${activeErrSrc.quality} · ${activeErrSrc.format}")
+                                if (errDiag != null) append(" · ${errDiag.summary()}")
+                            },
+                            color = StreamXTextSecondary,
+                            fontSize = 11.5.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(18.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(
                             modifier = Modifier
                                 .height(42.dp)
                                 .iosPressable {
                                     attemptedIds.clear()
                                     retriedUrls.clear()
+                                    forcedHlsUrls.clear()
+                                    minimalHeaderUrls.clear()
                                     vlcRetriedUrls.clear()
                                     vlcFailedUrls.clear()
-                                    val src = selectedSource ?: liveSources.firstOrNull()
+                                    val src = activeErrSrc
                                     if (src != null) {
                                         loadSource(src, maxOf(safeCurrentPositionMs(), currentPositionMs))
                                     } else if (onForceRefreshSourcesStreaming != null) {
@@ -1399,10 +1583,34 @@ fun StreamXPlayerScreen(
                                 }
                                 .clip(RoundedCornerShape(21.dp))
                                 .background(Color.White)
-                                .padding(horizontal = 22.dp),
+                                .padding(horizontal = 20.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("Retry", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text("Retry", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                        }
+                        if (activeErrSrc != null) {
+                            val altLabel = if (activeEngine == StreamEngine.EXO) "Try VLC" else "Try ExoPlayer"
+                            Box(
+                                modifier = Modifier
+                                    .height(42.dp)
+                                    .iosPressable {
+                                        val keepPos = maxOf(safeCurrentPositionMs(), currentPositionMs)
+                                        if (activeEngine == StreamEngine.EXO) {
+                                            vlcFailedUrls.remove(activeErrSrc.url)
+                                            vlcRetriedUrls.remove(activeErrSrc.url)
+                                            switchToVlcEngine(activeErrSrc, keepPos, "manual error retry")
+                                        } else {
+                                            switchToExoEngine(activeErrSrc, keepPos)
+                                        }
+                                    }
+                                    .clip(RoundedCornerShape(21.dp))
+                                    .background(IosOrange.copy(alpha = 0.22f))
+                                    .border(0.75.dp, IosOrange, RoundedCornerShape(21.dp))
+                                    .padding(horizontal = 16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(altLabel, color = IosOrange, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                            }
                         }
                         if (liveSources.size > 1) {
                             Box(
@@ -1412,10 +1620,32 @@ fun StreamXPlayerScreen(
                                     .clip(RoundedCornerShape(21.dp))
                                     .background(StreamXSurface)
                                     .border(0.75.dp, IosGlassBorderBrush, RoundedCornerShape(21.dp))
-                                    .padding(horizontal = 20.dp),
+                                    .padding(horizontal = 16.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("Switch Source", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text("Sources", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                            }
+                        }
+                        val canOpenExternal = activeErrSrc?.url?.trim()?.let {
+                            it.startsWith("http://", true) || it.startsWith("https://", true) || it.startsWith("//")
+                        } == true
+                        if (canOpenExternal && activeErrSrc != null) {
+                            Box(
+                                modifier = Modifier
+                                    .height(42.dp)
+                                    .iosPressable {
+                                        val ok = openInExternalPlayer(context, activeErrSrc, mediaTitle)
+                                        if (!ok) {
+                                            showGesture("No external video player found", Icons.Default.Refresh)
+                                        }
+                                    }
+                                    .clip(RoundedCornerShape(21.dp))
+                                    .background(IosBlue.copy(alpha = 0.22f))
+                                    .border(0.75.dp, IosBlue, RoundedCornerShape(21.dp))
+                                    .padding(horizontal = 16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("External", color = IosBlue, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
                             }
                         }
                     }
@@ -1800,6 +2030,36 @@ fun StreamXPlayerScreen(
                             color = if (!isExo) IosOrange else StreamXTextSecondary,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                val canExternalSheet = activeSrc?.url?.trim()?.let {
+                    it.startsWith("http://", true) || it.startsWith("https://", true) || it.startsWith("//")
+                } == true
+                if (canExternalSheet && activeSrc != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0x16FFFFFF))
+                            .border(0.75.dp, Color(0x28FFFFFF), RoundedCornerShape(12.dp))
+                            .clickable {
+                                showSourcesSheet = false
+                                val ok = openInExternalPlayer(context, activeSrc, mediaTitle)
+                                if (!ok) {
+                                    showGesture("No external video player found", Icons.Default.Refresh)
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Open in External Player (VLC / MX / Just Player)",
+                            color = StreamXTextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }

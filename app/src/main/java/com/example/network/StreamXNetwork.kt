@@ -243,8 +243,9 @@ object StreamXNetwork {
      * `IllegalStateException: network interceptor must call proceed() exactly once`.
      */
     private object ProgressiveRangeInterceptor : okhttp3.Interceptor {
-        private val SKIP_EXTENSIONS = listOf(".m3u8", ".mpd", ".vtt", ".srt", ".ass", ".ssa", ".ttml", ".json")
+        private val PROGRESSIVE_EXTENSIONS = listOf(".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".ts")
         private val CONTENT_RANGE_REGEX = Regex("""bytes\s+(\d+)-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)
+        private val RETRY_WITHOUT_RANGE_CODES = setOf(400, 403, 405, 416, 500, 501, 502)
 
         private fun recordDiag(originalUrl: String, resp: okhttp3.Response) {
             val diag = StreamHttpDiag(
@@ -268,14 +269,16 @@ object StreamXNetwork {
             if (original.method != "GET") {
                 return chain.proceed(original)
             }
-            val lowerPath = original.url.encodedPath.lowercase()
-            if (SKIP_EXTENSIONS.any { lowerPath.endsWith(it) }) {
-                return chain.proceed(original).also { recordDiag(originalUrl, it) }
-            }
             if (original.header("Range") != null) {
                 val resp = chain.proceed(original)
                 recordDiag(originalUrl, resp)
                 return resp
+            }
+            val lowerPath = original.url.encodedPath.lowercase()
+            // Only inject Range: bytes=0- on known progressive video files; extensionless proxy URLs
+            // and HLS/DASH manifests frequently reject forced Range headers with 403/405/500!
+            if (PROGRESSIVE_EXTENSIONS.none { lowerPath.endsWith(it) }) {
+                return chain.proceed(original).also { recordDiag(originalUrl, it) }
             }
 
             val rangedReq = original.newBuilder()
@@ -285,7 +288,7 @@ object StreamXNetwork {
 
             val resp = chain.proceed(rangedReq)
             val code = resp.code
-            if (code == 416 || code == 400 || code == 501) {
+            if (code in RETRY_WITHOUT_RANGE_CODES) {
                 resp.close()
                 val fallback = chain.proceed(original)
                 recordDiag(originalUrl, fallback)
