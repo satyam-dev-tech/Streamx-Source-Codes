@@ -4,28 +4,24 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.util.Log
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.ui.AspectRatioFrameLayout
 import com.example.model.StreamSource
+import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
 
-@UnstableApi
-enum class PlayerResizeMode(val label: String, val resizeMode: Int) {
-    FIT("Fit", AspectRatioFrameLayout.RESIZE_MODE_FIT),
-    FILL("Fill", AspectRatioFrameLayout.RESIZE_MODE_FILL),
-    ZOOM("Zoom", AspectRatioFrameLayout.RESIZE_MODE_ZOOM),
-    FIXED_WIDTH("Width", AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH)
-}
-
-enum class StreamEngine(val label: String) {
-    EXO("ExoPlayer"),
-    VLC("VLC")
+/**
+ * Video scaling modes backed natively by LibVLC 3.6.5.
+ */
+enum class PlayerResizeMode(val label: String, val vlcScaleType: VlcMediaPlayer.ScaleType) {
+    FIT("Fit", VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT),
+    FILL("Fill", VlcMediaPlayer.ScaleType.SURFACE_FILL),
+    ZOOM("Zoom", VlcMediaPlayer.ScaleType.SURFACE_FIT_SCREEN),
+    WIDE_16_9("16:9", VlcMediaPlayer.ScaleType.SURFACE_16_9)
 }
 
 /**
  * Diagnostic logger (keeps [sanitizeUrl] compatible with unit tests).
  */
 object StreamXPlayerLogger {
-    private const val TAG = "StreamXPlayer"
+    private const val TAG = "StreamXVlcPlayer"
 
     fun sanitizeUrl(url: String): String {
         if (url.isBlank()) return ""
@@ -34,8 +30,8 @@ object StreamXPlayerLogger {
         ) { "${it.groupValues[1]}=REDACTED" }
     }
 
-    fun logInit(engine: String, source: StreamSource) {
-        Log.i(TAG, "[INIT] $engine - '${source.name}' [${source.quality}] (${source.format}): ${sanitizeUrl(source.url)}")
+    fun logInit(mode: String, source: StreamSource) {
+        Log.i(TAG, "[INIT] VLC($mode) - '${source.name}' [${source.quality}] (${source.format}): ${sanitizeUrl(source.url)}")
     }
 
     fun logError(msg: String, error: Throwable? = null) {
@@ -88,13 +84,11 @@ object SourceSelector {
         if (available.isEmpty()) return null
         val prefRank = qualityRank(preferredQuality).takeIf { preferredQuality.isNotBlank() } ?: RANK_1080P
 
-        // 1. Exact/best match at or below preferred quality (highest first).
         val atOrBelow = available
             .filter { qualityRank(it.quality) <= prefRank }
             .maxByOrNull { qualityRank(it.quality) }
         if (atOrBelow != null) return atOrBelow
 
-        // 2. Otherwise pick the lowest quality above preferred (e.g. 1440p before 4K).
         return available.minByOrNull { qualityRank(it.quality) }
     }
 
@@ -155,12 +149,6 @@ object StreamUrlUtils {
             path.contains("/hls/") ||
             path.endsWith("/playlist") ||
             path.endsWith("/master")
-    }
-
-    fun isLikelyDashUrl(rawUrl: String, format: String): Boolean {
-        val fmt = format.lowercase()
-        val path = rawUrl.lowercase().substringBefore('?').substringBefore('#')
-        return fmt.contains("dash") || path.endsWith(".mpd")
     }
 
     fun sanitizeHeaderValue(value: String): String {

@@ -1,10 +1,8 @@
 package com.example.player
 
 /**
- * Player engine metadata for StreamX — Dual Engine:
- * - Primary: AndroidX Media3 ExoPlayer + NextLib FFmpeg (instant 0 ms start, hardware 4K/HDR)
- * - Seekable Fallback / Manual: LibVLC 3.6.5 (seeks unindexed MKV/fMP4/TS streams reliably)
+ * Player engine metadata for StreamX — Pure LibVLC 3.6.5 Universal Player.
  */
 object StreamXPlayerManager {
-    const val PLAYER_ENGINE = "Media3 ExoPlayer + NextLib + LibVLC 3.6.5"
+    const val PLAYER_ENGINE = "LibVLC 3.6.5 Universal Player"
 }
