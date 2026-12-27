@@ -49,33 +49,32 @@ jobs:
           ./gradlew :app:assembleStableRelease --stacktrace
           APK=$(find app/build/outputs/apk/stable/release -name "*.apk" | head -n 1)
           test -n "$APK"
-          cp "$APK" StreamX-v7.2.0-StreamXDesign.apk
-          ls -lh StreamX-v7.2.0-StreamXDesign.apk
+          cp "$APK" StreamX-v7.2.1-CrystalGlassNav.apk
+          ls -lh StreamX-v7.2.1-CrystalGlassNav.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v7.2.0-StreamXDesign-apk
-          path: StreamX-v7.2.0-StreamXDesign.apk
+          name: StreamX-v7.2.1-CrystalGlassNav-apk
+          path: StreamX-v7.2.1-CrystalGlassNav.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v7.2.0-streamx-design"
-          SIZE=$(du -h StreamX-v7.2.0-StreamXDesign.apk | cut -f1)
+          TAG="v7.2.1-crystal-glass-nav"
+          SIZE=$(du -h StreamX-v7.2.1-CrystalGlassNav.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v7.2.0-StreamXDesign.apk --clobber
+            gh release upload "$TAG" StreamX-v7.2.1-CrystalGlassNav.apk --clobber
           else
-            gh release create "$TAG" StreamX-v7.2.0-StreamXDesign.apk \
+            gh release create "$TAG" StreamX-v7.2.1-CrystalGlassNav.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v7.2.0 — StreamX Home Design, Instant Load & Liquid Glass Nav" \
-              --notes "### StreamX Home Design + Much Faster Loading
-          - **New StreamX Home Design (Matches Screenshot):** Circular \`S▸\` badge + bold **StreamX** wordmark, top-right Search / Downloads / Extensions glass circle buttons, segmented **For You | Movies | TV Shows | Anime** glass pill switcher, 3-card peeking hero poster carousel with dynamic ambient lighting, centered Title + Type, solid white **▸ Play** pill + circular glass Bookmark button, elongated dot indicator, bold section headers with iOS blue **See All**, and 4-tab floating Liquid Glass bottom bar (**Home**, **Search**, **Library**, **Settings**).
-          - **Much Faster Home Screen Loading:** Removed 3 blocking \`repo.load()\` HTTP scrapes that stalled Home for 5–15 seconds. Home rows and the hero carousel now render immediately after \`getMainPage()\`.
-          - **Faster Details Opening:** Increased \`APIRepository\` cache from 20 entries (10 min) to 80 entries (20 min), added silent background pre-warming for top hero posters and the currently focused poster, and tightened screen transition animations (140ms enter / 110ms exit).
-          - **100% Official CloudStream 3 Core Preserved:** Clicking any movie poster opens CloudStream's exact Details screen, official player (\`Media3\` + \`NextLib FFmpeg\` + \`libass\`), repo/extension manager, settings, search, library, and offline downloads.
+              --title "StreamX v7.2.1 — Crystal-Clear 120 Hz Liquid Glass Nav Bar" \
+              --notes "### Crystal-Clear Translucent Liquid Glass Nav Bar (Zero-Lag 120 Hz)
+          - **Matches Reference Style:** Ultra-clear translucent capsule pill with bright refractive specular curved-edge borders, subtle upper inner sheen, zero muddy dark box/shadow, and 5 crisp outline icon+label tabs (**Home**, **Search**, **Library**, **Downloads**, **Settings**).
+          - **Zero-Lag 120 Hz Drag & Tap Smoothness:** Drag/spring animations run strictly in \`graphicsLayer\` (no layout or recomposition churn), and navigation commits **once on finger release** instead of swapping fragments mid-drag.
+          - **Includes Everything from v7.2.0:** New StreamX Home hero design, faster non-blocking Home load, pre-warmed Details cache (80 entries / 20 min), tighter transitions, dynamic ambient lighting, and 100% official CloudStream 3 core.
           - APK Size: \`$SIZE\`"
           fi

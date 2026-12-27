@@ -1,7 +1,8 @@
 package com.lagradost.cloudstream3.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -43,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -67,20 +69,24 @@ import kotlin.math.roundToInt
 private data class GlassNavItem(
     val destinationId: Int,
     val label: String,
-    val iconRes: Int,
-    val selectedIconRes: Int = iconRes
+    val iconRes: Int
 )
 
-// Exact 4-tab Liquid Glass navigation bar matching the user's screenshot (Downloads lives in Home top bar).
+// 5 crisp outline tabs matching the user's crystal-clear Liquid Glass reference bar.
 private val LiquidGlassNavItems = listOf(
-    GlassNavItem(R.id.navigation_home, "Home", R.drawable.home_icon_outline_24, R.drawable.home_icon_filled_24),
+    GlassNavItem(R.id.navigation_home, "Home", R.drawable.home_icon_outline_24),
     GlassNavItem(R.id.navigation_search, "Search", R.drawable.search_icon),
-    GlassNavItem(R.id.navigation_library, "Library", R.drawable.library_icon, R.drawable.library_icon_filled),
-    GlassNavItem(R.id.navigation_settings, "Settings", R.drawable.settings_icon_outline, R.drawable.settings_icon_filled)
+    GlassNavItem(R.id.navigation_library, "Library", R.drawable.library_icon),
+    GlassNavItem(R.id.navigation_downloads, "Downloads", R.drawable.netflix_download),
+    GlassNavItem(R.id.navigation_settings, "Settings", R.drawable.settings_icon_outline)
 )
 
 /**
- * Floating iOS Liquid Glass 4-tab bottom navigation pill with icon + label and spring capsule.
+ * Crystal-clear translucent Liquid Glass floating bottom navigation bar.
+ * Designed for zero-jank 120 Hz smoothness:
+ * - All drag/spring motion runs strictly inside graphicsLayer (no layout/recomposition churn).
+ * - Navigation commits once on finger release (never mid-drag), eliminating fragment-swap stutter.
+ * - Refractive specular curved-edge border & ultra-sheer glass sheen with zero muddy shadows.
  */
 @Composable
 fun LiquidGlassBottomNavBar(
@@ -90,8 +96,10 @@ fun LiquidGlassBottomNavBar(
 ) {
     AnimatedVisibility(
         visible = visible,
-        enter = slideInVertically(tween(220)) { it } + fadeIn(tween(160)),
-        exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(120))
+        enter = slideInVertically(
+            spring(dampingRatio = 0.86f, stiffness = 420f)
+        ) { it / 2 } + fadeIn(tween(150)),
+        exit = slideOutVertically(tween(140)) { it / 2 } + fadeOut(tween(110))
     ) {
         val selectedIndex = LiquidGlassNavItems
             .indexOfFirst { it.destinationId == selectedDestinationId }
@@ -103,180 +111,264 @@ fun LiquidGlassBottomNavBar(
         val density = LocalDensity.current
         val currentOnSelect by rememberUpdatedState(onSelectDestination)
 
-        var indicatorPos by remember { mutableFloatStateOf(selectedIndex.toFloat()) }
-        var isDragging by remember { mutableStateOf(false) }
+        val indicatorAnim = remember { Animatable(selectedIndex.toFloat()) }
+        val barScaleAnim = remember { Animatable(1f) }
         var stretchAmount by remember { mutableFloatStateOf(0f) }
-        var animJob by remember { mutableStateOf<Job?>(null) }
+        var isDragging by remember { mutableStateOf(false) }
+        var snapJob by remember { mutableStateOf<Job?>(null) }
 
-        LaunchedEffect(selectedIndex, isDragging) {
+        // Keep glass lens synchronized when destination changes externally (e.g. back button or top bar).
+        LaunchedEffect(selectedIndex) {
             if (!isDragging) {
-                animJob?.cancel()
-                animJob = launch {
-                    val start = indicatorPos
-                    val target = selectedIndex.toFloat()
-                    if (abs(target - start) < 0.001f) {
-                        indicatorPos = target
-                        stretchAmount = 0f
-                        return@launch
-                    }
-                    animate(
-                        initialValue = start,
-                        targetValue = target,
-                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 440f)
-                    ) { value, velocity ->
-                        indicatorPos = value
-                        stretchAmount = (abs(velocity) * 0.03f).coerceIn(0f, 0.18f)
-                    }
+                snapJob?.cancel()
+                val start = indicatorAnim.value
+                val target = selectedIndex.toFloat()
+                if (abs(target - start) < 0.002f) {
+                    indicatorAnim.snapTo(target)
                     stretchAmount = 0f
+                    return@LaunchedEffect
                 }
+                indicatorAnim.animateTo(
+                    targetValue = target,
+                    animationSpec = spring(
+                        dampingRatio = 0.84f,
+                        stiffness = 540f
+                    )
+                ) {
+                    stretchAmount = (abs(velocity) * 0.022f).coerceIn(0f, 0.14f)
+                }
+                stretchAmount = 0f
             }
         }
 
-        val pillShape = RoundedCornerShape(34.dp)
-        val capsuleShape = RoundedCornerShape(28.dp)
+        val pillShape = RoundedCornerShape(percent = 50)
+        val outerFill = remember {
+            Brush.verticalGradient(
+                0.0f to Color(0x2EFFFFFF),
+                0.28f to Color(0x16FFFFFF),
+                0.68f to Color(0x10101828),
+                1.0f to Color(0x22FFFFFF)
+            )
+        }
+        val outerTintBacking = remember { Color(0x360C1220) }
+        val outerRimBorder = remember {
+            Brush.horizontalGradient(
+                0.0f to Color(0xD8FFFFFF),
+                0.15f to Color(0x52FFFFFF),
+                0.50f to Color(0x2EFFFFFF),
+                0.85f to Color(0x52FFFFFF),
+                1.0f to Color(0xD8FFFFFF)
+            )
+        }
+        val innerTopHighlight = remember {
+            Brush.verticalGradient(
+                0.0f to Color(0x38FFFFFF),
+                0.35f to Color(0x0AFFFFFF),
+                1.0f to Color.Transparent
+            )
+        }
+        val lensFill = remember {
+            Brush.verticalGradient(
+                0.0f to Color(0x36FFFFFF),
+                0.5f to Color(0x18FFFFFF),
+                1.0f to Color(0x24FFFFFF)
+            )
+        }
+        val lensRim = remember {
+            Brush.verticalGradient(
+                0.0f to Color(0x88FFFFFF),
+                0.5f to Color(0x24FFFFFF),
+                1.0f to Color(0x48FFFFFF)
+            )
+        }
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center
         ) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(66.dp)
+                    .graphicsLayer {
+                        val s = barScaleAnim.value
+                        scaleX = s
+                        scaleY = s
+                    }
                     .clip(pillShape)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color(0xD826262A),
-                                Color(0xE016161A)
-                            )
-                        )
-                    )
-                    .border(
-                        width = 0.8.dp,
-                        brush = Brush.linearGradient(
-                            listOf(
-                                Color(0x52FFFFFF),
-                                Color(0x18FFFFFF),
-                                Color(0x36FFFFFF)
-                            )
-                        ),
-                        shape = pillShape
-                    )
-                    .padding(horizontal = 6.dp, vertical = 5.dp)
+                    .background(outerTintBacking)
+                    .background(outerFill)
+                    .border(width = 1.dp, brush = outerRimBorder, shape = pillShape)
                     .pointerInput(count) {
-                        var lastHapticIdx = selectedIndex
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
-                            val w = size.width.toFloat().coerceAtLeast(1f)
-                            val slotW = w / count.toFloat()
+                            val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                            val slotPx = widthPx / count.toFloat()
 
-                            animJob?.cancel()
+                            snapJob?.cancel()
                             isDragging = true
-                            val startIdx = (down.position.x / slotW).toInt().coerceIn(0, count - 1)
-                            lastHapticIdx = startIdx
-                            indicatorPos = startIdx.toFloat()
 
-                            var totalMoved = 0f
+                            scope.launch {
+                                barScaleAnim.animateTo(
+                                    0.985f,
+                                    spring(dampingRatio = 0.85f, stiffness = 750f)
+                                )
+                            }
+
+                            val downIdx = (down.position.x / slotPx).toInt().coerceIn(0, count - 1)
+                            var lastHapticIdx = downIdx
+                            var movedPx = 0f
+
+                            // Smoothly glide lens to finger-down slot immediately.
+                            val startPos = ((down.position.x - slotPx * 0.5f) / slotPx)
+                                .coerceIn(0f, (count - 1).toFloat())
+                            snapJob = scope.launch {
+                                indicatorAnim.animateTo(
+                                    targetValue = downIdx.toFloat(),
+                                    animationSpec = spring(
+                                        dampingRatio = 0.84f,
+                                        stiffness = 620f
+                                    )
+                                )
+                            }
+
+                            var currentFrac = startPos
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 if (!change.pressed) break
-                                totalMoved += abs(change.positionChange().x)
-                                val frac = ((change.position.x - slotW * 0.5f) / slotW).coerceIn(0f, (count - 1).toFloat())
-                                indicatorPos = frac
-                                stretchAmount = if (totalMoved > 6f) 0.12f else 0f
-                                val hoveredIdx = frac.roundToInt().coerceIn(0, count - 1)
-                                if (hoveredIdx != lastHapticIdx) {
-                                    lastHapticIdx = hoveredIdx
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    currentOnSelect(LiquidGlassNavItems[hoveredIdx].destinationId)
+
+                                val dx = abs(change.positionChange().x)
+                                movedPx += dx
+
+                                if (movedPx > 8f) {
+                                    // Cancel initial tap snap once user clearly starts dragging.
+                                    snapJob?.cancel()
+                                    currentFrac = ((change.position.x - slotPx * 0.5f) / slotPx)
+                                        .coerceIn(0f, (count - 1).toFloat())
+                                    scope.launch { indicatorAnim.snapTo(currentFrac) }
+                                    stretchAmount = (0.06f + dx * 0.008f).coerceIn(0.06f, 0.14f)
+
+                                    val hoveredIdx = currentFrac.roundToInt().coerceIn(0, count - 1)
+                                    if (hoveredIdx != lastHapticIdx) {
+                                        lastHapticIdx = hoveredIdx
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    change.consume()
                                 }
-                                change.consume()
                             }
 
-                            val finalIdx = indicatorPos.roundToInt().coerceIn(0, count - 1)
+                            val finalIdx = if (movedPx > 8f) {
+                                currentFrac.roundToInt().coerceIn(0, count - 1)
+                            } else {
+                                downIdx
+                            }
+
                             isDragging = false
-                            currentOnSelect(LiquidGlassNavItems[finalIdx].destinationId)
-                            animJob = scope.launch {
-                                animate(
-                                    initialValue = indicatorPos,
+                            scope.launch {
+                                barScaleAnim.animateTo(
+                                    1f,
+                                    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 520f)
+                                )
+                            }
+                            snapJob = scope.launch {
+                                indicatorAnim.animateTo(
                                     targetValue = finalIdx.toFloat(),
-                                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f)
-                                ) { value, _ -> indicatorPos = value }
+                                    animationSpec = spring(
+                                        dampingRatio = 0.82f,
+                                        stiffness = 540f
+                                    )
+                                )
                                 stretchAmount = 0f
                             }
+
+                            // Commit navigation ONCE on release — zero lag while dragging!
+                            if (finalIdx != lastHapticIdx || movedPx <= 8f) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            currentOnSelect(LiquidGlassNavItems[finalIdx].destinationId)
                         }
                     }
             ) {
-                val slotW = maxWidth / count.toFloat()
-                val slotWPx = with(density) { slotW.toPx() }
-
-                // Elevated frosted glass active capsule (matching screenshot)
+                // Faint upper specular inner glass glaze
                 Box(
                     modifier = Modifier
+                        .fillMaxWidth()
+                        .height(26.dp)
+                        .background(innerTopHighlight)
+                )
+
+                val horizontalInset = 6.dp
+                val verticalInset = 5.dp
+                val usableWidth = maxWidth - (horizontalInset * 2)
+                val slotW = usableWidth / count.toFloat()
+                val slotWPx = with(density) { slotW.toPx() }
+                val insetPx = with(density) { horizontalInset.toPx() }
+
+                // Gliding crystal-clear active glass capsule (pure GPU transform!)
+                Box(
+                    modifier = Modifier
+                        .padding(vertical = verticalInset)
                         .width(slotW)
                         .fillMaxHeight()
                         .graphicsLayer {
-                            translationX = indicatorPos * slotWPx
+                            translationX = insetPx + (indicatorAnim.value * slotWPx)
+                            transformOrigin = TransformOrigin(0.5f, 0.5f)
                             scaleX = 1f + stretchAmount
-                            scaleY = 1f - (stretchAmount * 0.22f)
+                            scaleY = 1f - (stretchAmount * 0.16f)
                         }
-                        .clip(capsuleShape)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color(0x46FFFFFF),
-                                    Color(0x28FFFFFF)
-                                )
-                            )
-                        )
-                        .border(
-                            width = 0.65.dp,
-                            brush = Brush.verticalGradient(
-                                listOf(Color(0x68FFFFFF), Color(0x16FFFFFF))
-                            ),
-                            shape = capsuleShape
-                        )
+                        .clip(pillShape)
+                        .background(lensFill)
+                        .border(width = 0.8.dp, brush = lensRim, shape = pillShape)
                 )
 
-                // Icon + Label row
+                // Crisp outline icons + centered labels with zero-recomposition GPU focus lift
                 Row(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = horizontalInset, vertical = verticalInset),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     LiquidGlassNavItems.forEachIndexed { idx, item ->
-                        val active = idx == selectedIndex
-                        val tint = if (active) Color.White else Color(0xFFB5B5BC)
+                        val isCurrent = idx == selectedIndex
                         Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
+                                .graphicsLayer {
+                                    val dist = abs(indicatorAnim.value - idx.toFloat()).coerceIn(0f, 1f)
+                                    val focus = 1f - dist
+                                    val s = 0.96f + (0.09f * focus)
+                                    scaleX = s
+                                    scaleY = s
+                                    alpha = 0.72f + (0.28f * focus)
+                                }
                                 .semantics {
                                     role = Role.Tab
-                                    selected = active
+                                    selected = isCurrent
                                     contentDescription = item.label
                                 },
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
                             Icon(
-                                painter = painterResource(if (active) item.selectedIconRes else item.iconRes),
+                                painter = painterResource(item.iconRes),
                                 contentDescription = null,
-                                tint = tint,
-                                modifier = Modifier.size(22.dp)
+                                tint = Color.White,
+                                modifier = Modifier.size(21.dp)
                             )
                             Spacer(modifier = Modifier.height(3.dp))
                             Text(
                                 text = item.label,
-                                color = tint,
-                                fontSize = 10.5.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                letterSpacing = 0.1.sp
                             )
                         }
                     }
