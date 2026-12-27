@@ -129,27 +129,8 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
      * */
     private fun requirePathForActions(list: Collection<Pair<Int, ResultEpisode>>) {
         pendingPathActions.addAll(list)
-        val (_, path) = context?.getBasePath() ?: return
-        if (path == null) {
-            /** If we have not set any download path, then ask the user for it before we download it */
-            try {
-                /** Give the user some info of what we are doing and why, even if it may be missed */
-                showToast(R.string.download_path_pref)
-                pathPicker.launch(Uri.EMPTY)
-            } catch (t: Throwable) {
-                logError(t)
-                /** Something went wrong, TV Device?
-                 * Use the fallback behavior of just downloading it even if no path is selected,
-                 * and hope it works */
-                processPendingActions()
-            }
-        } else {
-            /**
-             * Otherwise dispatch everything, as we already have a valid download path
-             * Even if this is "wrong", we do not care as the user has entered something
-             * */
-            processPendingActions()
-        }
+        // Always use private in-app storage — never redirect out to an external folder picker.
+        processPendingActions()
     }
 
     /** Clear all the items in the queue and dispatch them to the viewmodel in order */

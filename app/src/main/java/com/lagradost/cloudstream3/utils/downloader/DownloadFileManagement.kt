@@ -10,8 +10,10 @@ import com.lagradost.cloudstream3.getFolderPrefix
 import com.lagradost.cloudstream3.isEpisodeBased
 import com.lagradost.safefile.MediaFileContentType
 import com.lagradost.safefile.SafeFile
+import java.io.File
 
 object DownloadFileManagement {
+    private const val PRIVATE_DOWNLOADS_DIR = "streamx_downloads"
     private const val RESERVED_CHARS = "|\\?*<\":>+[]/\'"
     internal fun sanitizeFilename(name: String, removeSpaces: Boolean = false): String {
         var tempName = name
@@ -54,14 +56,13 @@ object DownloadFileManagement {
     }
 
     /**
-     * Base path where downloaded things should be stored, changes depending on settings.
-     * Returns the file and a string to be stored for future file retrieval.
-     * UniFile.filePath is not sufficient for storage.
+     * Base path where downloaded things should be stored.
+     * Always defaults strictly to private app-internal storage so downloads remain inside the app only.
      * */
     internal fun Context.getBasePath(): Pair<SafeFile?, String?> {
-        val settingsManager = PreferenceManager.getDefaultSharedPreferences(this)
-        val basePathSetting = settingsManager.getString(getString(R.string.download_path_key), null)
-        return basePathToFile(this, basePathSetting) to basePathSetting
+        val privateDir = File(filesDir, PRIVATE_DOWNLOADS_DIR).apply { mkdirs() }
+        val path = privateDir.absolutePath
+        return SafeFile.fromFilePath(this, path) to path
     }
 
     internal fun getFileName(
@@ -123,10 +124,8 @@ object DownloadFileManagement {
      * Special ContentResolver fuckery is needed for that as UniFile doesn't work.
      * */
     fun getDefaultDir(context: Context): SafeFile? {
-        // See https://www.py4u.net/discuss/614761
-        return SafeFile.fromMedia(
-            context, MediaFileContentType.Downloads
-        )
+        val privateDir = File(context.filesDir, PRIVATE_DOWNLOADS_DIR).apply { mkdirs() }
+        return SafeFile.fromFilePath(context, privateDir.absolutePath)
     }
 
 }

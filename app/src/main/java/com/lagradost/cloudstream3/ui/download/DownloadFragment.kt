@@ -71,7 +71,23 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
         this.layoutParams = param
     }
 
+    private val queueProgressListener: (Triple<Int, Long, Long>) -> Unit = { (_, downloaded, total) ->
+        if (total > 0L) {
+            val pct = ((downloaded.toDouble() / total.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+            activity?.runOnUiThread {
+                binding?.apply {
+                    downloadQueueProgress.isIndeterminate = false
+                    downloadQueueProgress.isVisible = true
+                    downloadQueueProgress.progress = pct
+                    downloadQueuePercent.isVisible = true
+                    downloadQueuePercent.text = "$pct%"
+                }
+            }
+        }
+    }
+
     override fun onDestroyView() {
+        com.lagradost.cloudstream3.utils.downloader.VideoDownloadManager.downloadProgressEvent -= queueProgressListener
         activity?.detachBackPressedCallback("Downloads")
         super.onDestroyView()
     }
@@ -145,14 +161,25 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
                 binding.downloadApp
             )
         }
+        com.lagradost.cloudstream3.utils.downloader.VideoDownloadManager.downloadProgressEvent += queueProgressListener
         observe(downloadQueueViewModel.childCards) { cards ->
-            val size = cards.currentDownloads.size + cards.queue.size
+            val activeCount = cards.currentDownloads.size
+            val totalCount = activeCount + cards.queue.size
             val context = binding.root.context
             val baseText = context.getString(R.string.download_queue)
-            binding.downloadQueueText.text = if (size > 0) {
-                "$baseText (${cards.currentDownloads.size}/$size)"
+            binding.downloadQueueText.text = if (totalCount > 0) {
+                "$baseText ($activeCount/$totalCount)"
             } else {
                 baseText
+            }
+            binding.downloadQueueProgress.isVisible = totalCount > 0
+            binding.downloadQueuePercent.isVisible = totalCount > 0
+            if (totalCount > 0) {
+                binding.downloadQueueProgress.isIndeterminate = activeCount > 0 && binding.downloadQueueProgress.progress == 0
+            } else {
+                binding.downloadQueueProgress.progress = 0
+                binding.downloadQueueProgress.isIndeterminate = false
+                binding.downloadQueuePercent.text = ""
             }
         }
 

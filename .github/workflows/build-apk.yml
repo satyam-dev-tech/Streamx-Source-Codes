@@ -49,34 +49,33 @@ jobs:
           ./gradlew :app:assembleStableRelease --stacktrace
           APK=$(find app/build/outputs/apk/stable/release -name "*.apk" | head -n 1)
           test -n "$APK"
-          cp "$APK" StreamX-v7.4.0-MinimalBrand.apk
-          ls -lh StreamX-v7.4.0-MinimalBrand.apk
+          cp "$APK" StreamX-v7.5.0-XPrism.apk
+          ls -lh StreamX-v7.5.0-XPrism.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v7.4.0-MinimalBrand-apk
-          path: StreamX-v7.4.0-MinimalBrand.apk
+          name: StreamX-v7.5.0-XPrism-apk
+          path: StreamX-v7.5.0-XPrism.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v7.4.0-minimal-brand"
-          SIZE=$(du -h StreamX-v7.4.0-MinimalBrand.apk | cut -f1)
+          TAG="v7.5.0-xprism-inapp-downloads"
+          SIZE=$(du -h StreamX-v7.5.0-XPrism.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v7.4.0-MinimalBrand.apk --clobber
+            gh release upload "$TAG" StreamX-v7.5.0-XPrism.apk --clobber
           else
-            gh release create "$TAG" StreamX-v7.4.0-MinimalBrand.apk \
+            gh release create "$TAG" StreamX-v7.5.0-XPrism.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v7.4.0 — Minimal Logo, Opening Animation, Clear All & Frosted Nav Bar" \
-              --notes "### Minimal Streaming Brand Upgrade + Continue Watching Clear All + Frosted Nav Bar
-          - **Clear All in Continue Watching:** Added a sleek translucent glass **Clear All** pill button right next to **Continue Watching** with confirmation dialog.
-          - **Minimal Opening Animation:** Added a GPU-accelerated cold-start splash animation (\`StreamXSplashOverlay\`) with obsidian backdrop, soft midnight-blue radial glow, smooth \`S▸\` emblem scale reveal, rising **StreamX** wordmark, and electric-blue hairline sweep (plays once per cold start, non-blocking).
-          - **Minimal Professional App Logo:** Replaced launcher icons with a crisp geometric white **S** ribbon + electric-blue **▸** play spark on a deep obsidian/midnight-navy radial adaptive background (plus Android 13+ monochrome themed icon and matching top-left Home badge).
-          - **Balanced Frosted Nav Bar:** Updated only the floating bottom navigation bar to a slightly more translucent smoked frosted glass (\`~68%\` backing) so icons stay sharp and readable over bright posters while keeping the refractive glass rim and smooth 120 Hz drag physics.
-          - **In-App Stream Selector Downloads (No Redirects):** Tapping **Download** on any movie or episode now opens the **in-app stream/quality picker** (\`ACTION_DOWNLOAD_MIRROR\`) instead of auto-downloading the first link, removed the Android battery settings redirect, keeps all downloads strictly inside StreamX, and plays completed downloads **offline inside the app**.
+              --title "StreamX v7.5.0 — New Aperture-X Logo, Opening Animation & In-App Downloads" \
+              --notes "### Completely New Logo & Opening Animation + Private In-App Downloads + Translucent Nav Bar
+          - **Brand-New Original Aperture-X Logo:** Replaced the old \`S▸\` logo with an original interlocking **white + cyan/indigo prism \`X\`** emblem on a deep obsidian dual-aurora canvas (adaptive icons, Android 13+ monochrome, legacy PNGs, and top-left Home badge).
+          - **Brand-New Opening Animation:** Dual diagonal light blades sweep inward and lock into the glowing Aperture-X emblem with cyan-indigo aura bloom and spaced **STREAMX** wordmark reveal (plays once per cold start, non-blocking).
+          - **100% In-App Private Downloads + Live Progress Bar:** Downloads now save strictly inside app-private storage (\`filesDir/streamx_downloads\`) — **never** prompting for a folder and **never** appearing in public Downloads/Gallery folders. Tapping **Download** opens the in-app stream/quality picker, displays a **live floating progress bar + percentage** above the nav bar in the **Downloads** tab (plus queue & Details circular progress), and plays completed downloads **offline strictly inside StreamX**.
+          - **Balanced Translucent Nav Bar:** Tuned to sleek ~54% smoked translucent frosted glass so poster colors softly glow through while icons stay crisp at 120 Hz.
           - APK Size: \`$SIZE\`"
           fi

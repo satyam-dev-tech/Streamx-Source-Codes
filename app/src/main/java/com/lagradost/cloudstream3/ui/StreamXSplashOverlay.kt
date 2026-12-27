@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,12 +27,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.lagradost.cloudstream3.R
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -42,8 +40,9 @@ private object StreamXSplashState {
 }
 
 /**
- * Minimal, professional streaming-app opening animation played once per cold start.
- * Runs purely on GPU transforms/alpha and never blocks Home screen loading underneath.
+ * Original minimal Aperture-X opening animation played once per cold start.
+ * Dual sculpted diagonal light blades draw & lock together into the X prism mark,
+ * followed by a soft cyan-indigo aura bloom and spaced STREAMX wordmark reveal.
  */
 @Composable
 fun StreamXSplashOverlay() {
@@ -51,60 +50,62 @@ fun StreamXSplashOverlay() {
     if (!visible) return
 
     val overlayAlpha = remember { Animatable(1f) }
-    val logoAlpha = remember { Animatable(0f) }
-    val logoScale = remember { Animatable(0.76f) }
-    val wordmarkAlpha = remember { Animatable(0f) }
-    val wordmarkOffsetY = remember { Animatable(22f) }
-    val accentWidthFraction = remember { Animatable(0f) }
-    val glowScale = remember { Animatable(0.65f) }
+    val bladeOne = remember { Animatable(0f) }
+    val bladeTwo = remember { Animatable(0f) }
+    val lockScale = remember { Animatable(0.88f) }
+    val glowAlpha = remember { Animatable(0f) }
+    val wordAlpha = remember { Animatable(0f) }
+    val wordSpacing = remember { Animatable(9f) }
 
     LaunchedEffect(Unit) {
         StreamXSplashState.hasPlayedColdStart = true
 
         launch {
-            glowScale.animateTo(
-                targetValue = 1.15f,
-                animationSpec = tween(durationMillis = 950, easing = FastOutSlowInEasing)
+            bladeOne.animateTo(
+                1f,
+                tween(durationMillis = 420, easing = FastOutSlowInEasing)
             )
         }
         launch {
-            logoAlpha.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
+            delay(110L)
+            bladeTwo.animateTo(
+                1f,
+                tween(durationMillis = 420, easing = FastOutSlowInEasing)
             )
         }
         launch {
-            logoScale.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing)
+            delay(200L)
+            glowAlpha.animateTo(
+                1f,
+                tween(durationMillis = 520, easing = FastOutSlowInEasing)
+            )
+        }
+        launch {
+            delay(360L)
+            lockScale.animateTo(
+                1f,
+                tween(durationMillis = 360, easing = FastOutSlowInEasing)
+            )
+        }
+        launch {
+            delay(430L)
+            wordAlpha.animateTo(
+                1f,
+                tween(durationMillis = 380, easing = FastOutSlowInEasing)
+            )
+        }
+        launch {
+            delay(430L)
+            wordSpacing.animateTo(
+                4.2f,
+                tween(durationMillis = 460, easing = FastOutSlowInEasing)
             )
         }
 
-        delay(170L)
-        launch {
-            wordmarkAlpha.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
-            )
-        }
-        launch {
-            wordmarkOffsetY.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
-            )
-        }
-        launch {
-            accentWidthFraction.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 460, easing = FastOutSlowInEasing)
-            )
-        }
-
-        // Hold briefly so the brand mark lands cleanly, then dissolve smoothly into Home.
-        delay(640L)
+        delay(1080L)
         overlayAlpha.animateTo(
-            targetValue = 0f,
-            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+            0f,
+            tween(durationMillis = 280, easing = FastOutSlowInEasing)
         )
         visible = false
     }
@@ -113,30 +114,32 @@ fun StreamXSplashOverlay() {
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { alpha = overlayAlpha.value }
-            .background(Color(0xFF06080D)),
+            .background(Color(0xFF05060B)),
         contentAlignment = Alignment.Center
     ) {
-        // Subtle ambient midnight-blue radial glow behind emblem
+        // Dual aurora indigo/cyan soft radial bloom
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = glowScale.value
-                    scaleY = glowScale.value
-                }
+                .graphicsLayer { alpha = glowAlpha.value }
         ) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0x360A84FF),
-                        Color(0x140A84FF),
-                        Color.Transparent
-                    ),
-                    center = Offset(size.width / 2f, size.height * 0.46f),
-                    radius = size.minDimension * 0.56f
+                    colors = listOf(Color(0x3800D4FF), Color.Transparent),
+                    center = Offset(size.width * 0.62f, size.height * 0.42f),
+                    radius = size.minDimension * 0.48f
                 ),
-                center = Offset(size.width / 2f, size.height * 0.46f),
-                radius = size.minDimension * 0.56f
+                center = Offset(size.width * 0.62f, size.height * 0.42f),
+                radius = size.minDimension * 0.48f
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0x3E5E5CE6), Color.Transparent),
+                    center = Offset(size.width * 0.38f, size.height * 0.54f),
+                    radius = size.minDimension * 0.50f
+                ),
+                center = Offset(size.width * 0.38f, size.height * 0.54f),
+                radius = size.minDimension * 0.50f
             )
         }
 
@@ -144,56 +147,96 @@ fun StreamXSplashOverlay() {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            // Minimal StreamX launcher mark (S ribbon + electric-blue play chevron)
-            Icon(
-                painter = painterResource(R.drawable.ic_launcher_foreground),
-                contentDescription = "StreamX",
-                tint = Color.Unspecified,
+            // Animated dual-blade Aperture-X convergence canvas
+            Canvas(
                 modifier = Modifier
-                    .size(116.dp)
+                    .size(92.dp)
                     .graphicsLayer {
-                        alpha = logoAlpha.value
-                        scaleX = logoScale.value
-                        scaleY = logoScale.value
+                        scaleX = lockScale.value
+                        scaleY = lockScale.value
                     }
-            )
+            ) {
+                val pad = size.minDimension * 0.14f
+                val w = size.width
+                val h = size.height
+                val strokeW = size.minDimension * 0.165f
 
-            Spacer(modifier = Modifier.height(4.dp))
-
-            // Wordmark rise + fade
-            Text(
-                text = "StreamX",
-                color = Color.White,
-                fontSize = 30.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 2.4.sp,
-                modifier = Modifier.graphicsLayer {
-                    alpha = wordmarkAlpha.value
-                    translationY = wordmarkOffsetY.value
+                // Blade 1: descending crisp white blade (\)
+                val p1 = bladeOne.value
+                if (p1 > 0.01f) {
+                    val start = Offset(pad, pad)
+                    val end = Offset(
+                        pad + (w - 2 * pad) * p1,
+                        pad + (h - 2 * pad) * p1
+                    )
+                    drawLine(
+                        brush = Brush.linearGradient(
+                            colors = listOf(Color.White, Color(0xFFD5E6FF)),
+                            start = start,
+                            end = Offset(w - pad, h - pad)
+                        ),
+                        start = start,
+                        end = end,
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Round
+                    )
                 }
+
+                // Blade 2: ascending cyan -> indigo prism blade (/)
+                val p2 = bladeTwo.value
+                if (p2 > 0.01f) {
+                    val s2 = Offset(w - pad, pad)
+                    val e2 = Offset(
+                        (w - pad) - (w - 2 * pad) * p2,
+                        pad + (h - 2 * pad) * p2
+                    )
+                    // Subtle dark cut so the interlocking cross has clean depth
+                    drawLine(
+                        color = Color(0xFF05060B),
+                        start = s2,
+                        end = e2,
+                        strokeWidth = strokeW + 9f,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        brush = Brush.linearGradient(
+                            colors = listOf(Color(0xFF00D4FF), Color(0xFF5E5CE6), Color.White),
+                            start = s2,
+                            end = Offset(pad, h - pad)
+                        ),
+                        start = s2,
+                        end = e2,
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            Text(
+                text = "STREAMX",
+                color = Color.White,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = wordSpacing.value.sp,
+                modifier = Modifier.graphicsLayer { alpha = wordAlpha.value }
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Minimal electric-blue cinema hairline reveal
             Box(
                 modifier = Modifier
-                    .width(56.dp)
-                    .height(2.5.dp)
+                    .width(44.dp)
+                    .height(2.dp)
                     .graphicsLayer {
-                        scaleX = accentWidthFraction.value
-                        alpha = wordmarkAlpha.value
+                        scaleX = wordAlpha.value
+                        alpha = wordAlpha.value
                     }
                     .clip(RoundedCornerShape(percent = 50))
                     .background(
                         Brush.horizontalGradient(
-                            listOf(
-                                Color(0x000A84FF),
-                                Color(0xFF0A84FF),
-                                Color(0xFFFFFFFF),
-                                Color(0xFF0A84FF),
-                                Color(0x000A84FF)
-                            )
+                            listOf(Color(0xFF5E5CE6), Color(0xFF00D4FF), Color.White)
                         )
                     )
             )
