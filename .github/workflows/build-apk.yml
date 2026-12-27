@@ -49,37 +49,39 @@ jobs:
       - name: Build Debug APK
         run: |
           gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
-          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v4.1.0-MinimalLogo-SeekFix.apk
-          ls -lh StreamX-v4.1.0-MinimalLogo-SeekFix.apk
+          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v4.2.0-UniversalSeek-DualEngine.apk
+          ls -lh StreamX-v4.2.0-UniversalSeek-DualEngine.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v4.1.0-MinimalLogo-SeekFix-apk
-          path: StreamX-v4.1.0-MinimalLogo-SeekFix.apk
+          name: StreamX-v4.2.0-UniversalSeek-DualEngine-apk
+          path: StreamX-v4.2.0-UniversalSeek-DualEngine.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v4.1.0-minimal-logo-seek-fix"
-          SIZE=$(du -h StreamX-v4.1.0-MinimalLogo-SeekFix.apk | cut -f1)
+          TAG="v4.2.0-seekable-movies"
+          SIZE=$(du -h StreamX-v4.2.0-UniversalSeek-DualEngine.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v4.1.0-MinimalLogo-SeekFix.apk --clobber
+            gh release upload "$TAG" StreamX-v4.2.0-UniversalSeek-DualEngine.apk --clobber
           else
-            gh release create "$TAG" StreamX-v4.1.0-MinimalLogo-SeekFix.apk \
+            gh release create "$TAG" StreamX-v4.2.0-UniversalSeek-DualEngine.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v4.1.0 — Minimal Logo, 120 FPS Splash & Universal Seek Fix" \
-              --notes "### New & Fixed
-          - **Fixed \"Server blocks skipping · switch source\" across 4K, 1080p, 720p & 480p streams:**
-            - Added \`ProgressiveRangeInterceptor\` to \`StreamXNetwork.streamClient\` (HTTP/1.1 keep-alive) sending open-ended \`Range: bytes=0-\` + \`Accept-Encoding: identity\` on progressive MKV/MP4/TS streams so servers return exact \`Content-Range\` byte totals instead of \`Transfer-Encoding: chunked\` (\`LENGTH_UNSET\`)
-            - Safely retries without \`Range\` on \`400/416/501\` or capped partial-chunk responses so playback is never truncated
-            - If a host genuinely disables skipping, \`commitSeek\` now **automatically switches to a seekable mirror** (preferring HLS/DASH and matching quality) at the requested timestamp instead of blocking playback
-          - **Minimal Professional Logo & 120 FPS Starting Animation:**
-            - Replaced neon logo with a clean Apple TV+-style monochrome platinum \`S\`-play vector mark across the launcher icon (including Android 13+ monochrome themed icon), \`streamx_logo.jpg\`, Home header, and splash screen
-            - Added \`StreamXSplashOverlay\` — a pure OLED black 120 FPS stroke draw-in + soft bloom + wordmark reveal that plays smoothly while Home loads underneath (tap anywhere to skip)
-          - Includes all v4.0.0 fixes (cleartext HTTP, IPv4-first DNS, \`Referer\`/\`Origin\` preservation, instant 0 ms start without Skip Loading, \`DataStore\` crash fix, zero-lag 120/240 Hz nav bars, FFmpeg audio-first + stereo downmix, minimal seekbar, dynamic ambient lighting)
+              --title "StreamX v4.2.0 — Universal Seekable Movies (Dual ExoPlayer + LibVLC Engine)" \
+              --notes "### Root Causes Fixed
+          - **Fixed OkHttp crash in \`StreamXNetwork.streamClient\` (v4.1.0 bug):**
+            - Changed \`ProgressiveRangeInterceptor\` from \`.addNetworkInterceptor()\` to \`.addInterceptor()\` so retrying without \`Range\` on \`400/416/501\` or capped \`206\` chunks never throws \`IllegalStateException: network interceptor must call proceed() exactly once\`
+          - **Fixed unseekable movies across 4K, 1080p, 720p & 480p (Dual-Engine Player):**
+            - Media3 ExoPlayer strictly marks MKV files without \`Cues\` (or with \`Tracks\` after \`Clusters\`) and unindexed fMP4/TS streams as \`Unseekable\`, coercing seeks back to \`0:00\`
+            - Removed the v4.1.0 auto-switch to a random \`4K\` mirror (\`\"Switching to seekable 4K…\"\`)
+            - Added **LibVLC 3.6.5** as a lazy built-in universal-seek engine alongside **Media3 ExoPlayer + NextLib FFmpeg**:
+              - Streams open instantly (0 ms) on fast ExoPlayer + NextLib FFmpeg audio
+              - If ExoPlayer reports a stream as unseekable **or** silently bounces a seek back to \`0:00\` **or** hits a demux/decoder error, StreamX seamlessly hands off the **exact same stream URL** to **LibVLC** at the requested timestamp (after attaching the video surface so there is zero black-screen race!)
+              - Also includes a one-tap **ExoPlayer · Fast** / **VLC · Universal Seek** engine switcher and live HTTP \`Range\` / \`Content-Length\` / \`Accept-Ranges\` diagnostics right inside the **Sources** sheet
+          - Includes all prior fixes (minimal platinum \`S\`-play logo & 120 FPS splash, cleartext HTTP, IPv4-first DNS, \`Referer\`/\`Origin\`, \`DataStore\` crash fix, zero-lag 120 Hz nav bars, minimal seekbar, dynamic ambient lighting)
           - APK Size: \`$SIZE\`"
           fi

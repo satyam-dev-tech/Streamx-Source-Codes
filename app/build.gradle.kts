@@ -78,6 +78,7 @@ android {
   packaging {
     jniLibs {
       useLegacyPackaging = false
+      pickFirsts += setOf("**/libc++_shared.so")
     }
   }
   dependenciesInfo {
@@ -129,6 +130,7 @@ dependencies {
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.common)
   implementation("com.github.anilbeesetti:nextlib:0.8.4")
+  implementation("org.videolan.android:libvlc-all:3.6.5")
 
   // CloudStream 3 runtime for .cs3 plugin execution
   implementation("com.github.recloudstream.cloudstream:library:4.8.0")

@@ -145,14 +145,41 @@ object StreamXNetwork {
                 .also { _downloadClient = it }
         }
 
+    /** Live HTTP response diagnostics captured per stream URL for player seek troubleshooting. */
+    data class StreamHttpDiag(
+        val statusCode: Int,
+        val contentLength: String,
+        val contentRange: String,
+        val acceptRanges: String,
+        val contentType: String,
+        val transferEncoding: String,
+        val timestampMs: Long = System.currentTimeMillis()
+    ) {
+        fun summary(): String {
+            val parts = mutableListOf<String>()
+            parts.add("HTTP $statusCode")
+            if (acceptRanges.isNotBlank()) parts.add("AR:$acceptRanges")
+            if (contentRange.isNotBlank()) parts.add("CR:$contentRange")
+            else if (contentLength.isNotBlank()) parts.add("CL:$contentLength")
+            if (transferEncoding.isNotBlank()) parts.add("TE:$transferEncoding")
+            if (contentType.isNotBlank()) parts.add(contentType.substringBefore(';'))
+            return parts.joinToString(" · ")
+        }
+    }
+
+    private val streamDiagMap = ConcurrentHashMap<String, StreamHttpDiag>()
+
+    fun getStreamDiag(url: String): StreamHttpDiag? = streamDiagMap[url]
+
     /**
      * Dedicated live video streaming client:
      * - Isolated pool & dispatcher so background downloads never starve playback or Range seeks.
      * - HTTP/1.1 keep-alive avoids HTTP/2 RST_STREAM & omitted Content-Length bugs on video proxies.
-     * - [ProgressiveRangeInterceptor] adds `Range: bytes=0-` on progressive video requests so servers
-     *   return `206 Partial Content` with exact `Content-Range` totals (fixes "Server blocks skipping"
-     *   across 4K/1080p/720p/480p MKV/MP4 streams). Automatically falls back without `Range` on
-     *   capped partial chunks or `400/416/501` responses so playback is never truncated.
+     * - [ProgressiveRangeInterceptor] runs as an **application interceptor** (allowed to retry;
+     *   OkHttp forbids calling `chain.proceed()` twice inside a network interceptor!). It adds
+     *   `Range: bytes=0-` + `Accept-Encoding: identity` on progressive video requests so servers
+     *   expose exact `Content-Range` byte totals instead of `Transfer-Encoding: chunked`, and
+     *   safely retries without `Range` on `400/416/501` or capped partial-chunk responses.
      */
     val streamClient: OkHttpClient
         get() = _streamClient ?: synchronized(this) {
@@ -161,7 +188,7 @@ object StreamXNetwork {
                 pool = streamPool,
                 protocols = listOf(Protocol.HTTP_1_1)
             )
-                .addNetworkInterceptor(ProgressiveRangeInterceptor)
+                .addInterceptor(ProgressiveRangeInterceptor)
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(35, TimeUnit.SECONDS)
                 .writeTimeout(20, TimeUnit.SECONDS)
@@ -182,6 +209,7 @@ object StreamXNetwork {
     /** Evicts cached DNS entries and idle connections. */
     fun resetNetworkCache() {
         cachedDns.clear()
+        streamDiagMap.clear()
         sharedPool.evictAll()
         streamPool.evictAll()
         try {
@@ -194,21 +222,44 @@ object StreamXNetwork {
     /**
      * Forces open-ended `Range: bytes=0-` on progressive video GET requests that omit `Range`,
      * ensuring CDNs/proxies that otherwise use `Transfer-Encoding: chunked` expose their real
-     * byte length for ExoPlayer MKV/MP4 seeking. Retries cleanly without `Range` if rejected
-     * or if the server caps the chunk below the full file size.
+     * byte length for ExoPlayer MKV/MP4 seeking. Runs as an application interceptor so retrying
+     * cleanly without `Range` on `400/416/501` or capped chunks never throws OkHttp's
+     * `IllegalStateException: network interceptor must call proceed() exactly once`.
      */
     private object ProgressiveRangeInterceptor : okhttp3.Interceptor {
         private val SKIP_EXTENSIONS = listOf(".m3u8", ".mpd", ".vtt", ".srt", ".ass", ".ssa", ".ttml", ".json")
         private val CONTENT_RANGE_REGEX = Regex("""bytes\s+(\d+)-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)
 
+        private fun recordDiag(originalUrl: String, resp: okhttp3.Response) {
+            val diag = StreamHttpDiag(
+                statusCode = resp.code,
+                contentLength = resp.header("Content-Length").orEmpty(),
+                contentRange = resp.header("Content-Range").orEmpty(),
+                acceptRanges = resp.header("Accept-Ranges").orEmpty(),
+                contentType = resp.header("Content-Type").orEmpty(),
+                transferEncoding = resp.header("Transfer-Encoding").orEmpty()
+            )
+            streamDiagMap[originalUrl] = diag
+            val finalUrl = resp.request.url.toString()
+            if (finalUrl != originalUrl) {
+                streamDiagMap[finalUrl] = diag
+            }
+        }
+
         override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
             val original = chain.request()
-            if (original.method != "GET" || original.header("Range") != null) {
+            val originalUrl = original.url.toString()
+            if (original.method != "GET") {
                 return chain.proceed(original)
             }
             val lowerPath = original.url.encodedPath.lowercase()
             if (SKIP_EXTENSIONS.any { lowerPath.endsWith(it) }) {
-                return chain.proceed(original)
+                return chain.proceed(original).also { recordDiag(originalUrl, it) }
+            }
+            if (original.header("Range") != null) {
+                val resp = chain.proceed(original)
+                recordDiag(originalUrl, resp)
+                return resp
             }
 
             val rangedReq = original.newBuilder()
@@ -220,7 +271,9 @@ object StreamXNetwork {
             val code = resp.code
             if (code == 416 || code == 400 || code == 501) {
                 resp.close()
-                return chain.proceed(original)
+                val fallback = chain.proceed(original)
+                recordDiag(originalUrl, fallback)
+                return fallback
             }
             if (code == 206) {
                 val cr = resp.header("Content-Range")
@@ -232,10 +285,13 @@ object StreamXNetwork {
                         // Server capped an open-ended range to a partial chunk; retry without Range
                         // so ExoPlayer doesn't prematurely hit EOF after the first chunk.
                         resp.close()
-                        return chain.proceed(original)
+                        val fallback = chain.proceed(original)
+                        recordDiag(originalUrl, fallback)
+                        return fallback
                     }
                 }
             }
+            recordDiag(originalUrl, resp)
             return resp
         }
     }

@@ -1,9 +1,10 @@
 package com.example.player
 
 /**
- * Player engine metadata for StreamX — powered by AndroidX Media3 ExoPlayer + NextLib FFmpeg.
- * (Replaces 180 MB LibVLC for faster startup, instant 4K switching, and much smaller APK size.)
+ * Player engine metadata for StreamX — Dual Engine:
+ * - Primary: AndroidX Media3 ExoPlayer + NextLib FFmpeg (instant 0 ms start, hardware 4K/HDR)
+ * - Seekable Fallback / Manual: LibVLC 3.6.5 (seeks unindexed MKV/fMP4/TS streams reliably)
  */
 object StreamXPlayerManager {
-    const val PLAYER_ENGINE = "Media3 ExoPlayer + NextLib FFmpeg"
+    const val PLAYER_ENGINE = "Media3 ExoPlayer + NextLib + LibVLC 3.6.5"
 }
