@@ -514,7 +514,7 @@ class HomeParentItemAdapterPreview(
                 }
 
                 override fun onPageScrollStateChanged(state: Int) {
-                    if (isLayout(PHONE)) {
+                    if (isLayout(com.lagradost.cloudstream3.ui.settings.Globals.PHONE)) {
                         autoScrollHandler.removeCallbacks(autoScrollRunnable)
                         if (state == ViewPager2.SCROLL_STATE_IDLE) {
                             autoScrollHandler.postDelayed(autoScrollRunnable, autoScrollIntervalMs)
@@ -817,7 +817,7 @@ class HomeParentItemAdapterPreview(
 
         fun onViewAttachedToWindow() {
             previewViewpager.registerOnPageChangeCallback(previewCallback)
-            if (isLayout(PHONE)) {
+            if (isLayout(com.lagradost.cloudstream3.ui.settings.Globals.PHONE)) {
                 autoScrollHandler.removeCallbacks(autoScrollRunnable)
                 autoScrollHandler.postDelayed(autoScrollRunnable, autoScrollIntervalMs)
             }
