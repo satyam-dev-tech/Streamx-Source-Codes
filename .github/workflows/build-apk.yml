@@ -59,35 +59,38 @@ jobs:
       - name: Build Debug APK
         run: |
           gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
-          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v6.0.0-CloudStreamCore.apk
-          ls -lh StreamX-v6.0.0-CloudStreamCore.apk
+          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v6.1.0-CloudStreamFull.apk
+          ls -lh StreamX-v6.1.0-CloudStreamFull.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v6.0.0-CloudStreamCore-apk
-          path: StreamX-v6.0.0-CloudStreamCore.apk
+          name: StreamX-v6.1.0-CloudStreamFull-apk
+          path: StreamX-v6.1.0-CloudStreamFull.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v6.0.0-cloudstream-core"
-          SIZE=$(du -h StreamX-v6.0.0-CloudStreamCore.apk | cut -f1)
+          TAG="v6.1.0-cloudstream-full"
+          SIZE=$(du -h StreamX-v6.1.0-CloudStreamFull.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v6.0.0-CloudStreamCore.apk --clobber
+            gh release upload "$TAG" StreamX-v6.1.0-CloudStreamFull.apk --clobber
           else
-            gh release create "$TAG" StreamX-v6.0.0-CloudStreamCore.apk \
+            gh release create "$TAG" StreamX-v6.1.0-CloudStreamFull.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v6.0.0 — CloudStream 3 Core Engine & Search (StreamX UI)" \
-              --notes "### CloudStream 3 Core Inside StreamX's iOS Liquid Glass UI
-          - **CloudStream 3 Player Engine (Media3 ExoPlayer 1.5.1 + NextLib FFmpeg):** Native \`PlayerView\` (\`SurfaceView\` zero-copy hardware rendering — silky smooth, no LibVLC Compose lag!), \`StreamXRenderersFactory\` (FFmpeg audio FIRST + PCM stereo downmix so Dolby/AC-3/E-AC-3/DTS/TrueHD/5.1 always has sound), CloudStream-style \`DefaultLoadControl\` (15s/50s buffer, 2s start), full OkHttp HTTP header forwarding, \`LoudnessEnhancer\` volume boost (100%/125%/150%), audio/subtitle track pickers, and optional **Open in VLC / External** button.
-          - **ZERO Auto-Switching:** Respects your preferred quality (default \`1080p\`) and stays on the selected stream until you switch manually. No stall watchdog or silent stream swaps.
-          - **Real External .cs3 Subtitles Wired Up:** Fixed \`Cs3ProviderAdapter\` dropping plugin subtitles — external \`.srt/.vtt/.ass\` tracks now persist in \`subtitlesCache\` and load directly into ExoPlayer \`MediaItem.SubtitleConfiguration\`.
-          - **CloudStream 3 Grouped Search Results:** Search now displays **live per-provider horizontal scrolling rows** with provider name, result count, and **See All ›** drill-down into a full 3-column grid (plus collapsible footer for 0-match/failed providers) and raised parallel search concurrency from \`4\` to \`8\`.
-          - **StreamX UI & Offline Downloads Preserved:** All iOS Liquid Glass screens and background offline downloads (\`DownloadForegroundService\`) remain intact.
+              --title "StreamX v6.1.0 — Full CloudStream 3 Experience (StreamX UI)" \
+              --notes "### Full CloudStream 3 Architecture, Player & Details Flow Inside StreamX UI
+          - **CloudStream 3 Details Flow (Poster → Play Now / Links):** Smart full-width **Play Now / Resume S:E** button that resumes your exact last-watched episode, live **Links / Servers** picker sheet (play or download any quality + refresh), interactive **Season** selector chips, **50-episode pagination** for anime/long series, watched episode progress bar, expandable synopsis, real Android Share sheet, and provider-native **LoadResponse.recommendations** + real **cast** + **seasonsCount**.
+          - **Full CloudStream 3 Player Features (Media3 ExoPlayer 1.5.1 + NextLib FFmpeg):**
+            - Native \`PlayerView\` (\`SurfaceView\`) with guaranteed AC-3/E-AC-3/DTS/TrueHD PCM audio and **zero auto-switching**
+            - **Picture-in-Picture (PiP)** mode (\`supportsPictureInPicture=true\`)
+            - **In-Player Episodes Drawer** (season tabs + instant episode switching)
+            - **Tabbed Tracks & Subtitles Sheet** (**Video** adaptive resolution picker, **Audio** track + **100%/125%/150%/200%** volume boost, **Subtitles** embedded + external \`.cs3\` + **Size Small/Normal/Large/XL** + **Outline/Boxed/Shadow** style)
+            - **Skip Intro (+85s)** pill, **Horizontal Swipe-to-Seek**, **Rotate toggle**, **0.25×–3.0× Speed** (+ hold for \`2×\`), **Reload Fresh Links**, **Download**, and **External Player (VLC / MX)**
+          - **Preserved:** StreamX iOS Liquid Glass UI, CloudStream-grouped Search rows (v6.0.0), and background offline Downloads.
           - **Verified in CI:** \`SourceSelectorTest\`, \`DownloadManagerLogicTest\`, \`PlayerSeekMathTest\`, \`StreamXPlayerDiagnosticTest\`, \`ExampleUnitTest\` + full debug APK build.
           - APK Size: \`$SIZE\`"
           fi

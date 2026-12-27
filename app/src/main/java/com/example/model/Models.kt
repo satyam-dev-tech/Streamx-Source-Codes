@@ -43,7 +43,9 @@ data class MediaItem(
     val rtRating: String? = null,
     val metaRating: String? = null,
     val traktRating: String? = null,
-    val tmdbRating: String? = null
+    val tmdbRating: String? = null,
+    val recommendations: List<MediaItem> = emptyList(),
+    val shareUrl: String = ""
 )
 
 data class Episode(

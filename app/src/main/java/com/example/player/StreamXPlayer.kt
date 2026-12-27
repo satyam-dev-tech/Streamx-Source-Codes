@@ -6,11 +6,15 @@
 package com.example.player
 
 import android.app.Activity
+import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.graphics.Color as AndroidColor
 import android.media.AudioManager
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
+import android.os.Build
+import android.util.Rational
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -39,29 +43,36 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Forward10
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -79,6 +90,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,6 +101,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -118,6 +131,7 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.example.StreamXApp
 import com.example.model.Episode
@@ -127,6 +141,7 @@ import com.example.network.StreamXNetwork
 import com.example.ui.theme.IosBlue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
@@ -141,14 +156,35 @@ private data class ExoTrackOption(
     val isSelected: Boolean
 )
 
+private enum class TracksTab(val label: String) {
+    VIDEO("Video"),
+    AUDIO("Audio"),
+    SUBTITLES("Subtitles")
+}
+
+private enum class SubSizeOption(val label: String, val fraction: Float) {
+    SMALL("Small", 0.042f),
+    NORMAL("Normal", 0.0533f),
+    LARGE("Large", 0.068f),
+    XL("XL", 0.084f)
+}
+
+private enum class SubStyleOption(val label: String) {
+    OUTLINE("Outline"),
+    BOXED("Boxed"),
+    SHADOW("Shadow")
+}
+
 /**
- * CloudStream 3-style playback engine built on Media3 ExoPlayer 1.5.1 + NextLib FFmpeg.
+ * Full CloudStream 3-style playback engine built on Media3 ExoPlayer 1.5.1 + NextLib FFmpeg.
  *
- * - Native SurfaceView via PlayerView (zero-copy hardware rendering, buttery smooth 60/120 Hz).
+ * Features:
+ * - Native SurfaceView via PlayerView (zero-copy hardware rendering, smooth 60/120 Hz).
  * - Guaranteed audio for AC-3 / E-AC-3 (DDP/Atmos) / DTS / TrueHD / 5.1 via StreamXRenderersFactory.
- * - Full HTTP header forwarding (User-Agent, Referer, Origin, cookies) through isolated OkHttp streamClient.
- * - External .cs3 SubtitleTrack support wired directly into MediaItem.SubtitleConfiguration.
- * - Strict quality lock and ZERO automatic stream switching behind the user's back.
+ * - Full HTTP header forwarding through isolated OkHttp streamClient.
+ * - Adaptive Video Track override + Audio Track + Volume Boost (100/125/150/200%).
+ * - Embedded + external .cs3 subtitles with live size & style customization.
+ * - Strict quality lock and ZERO automatic stream switching.
  */
 private class CloudStreamExoController(
     private val context: Context,
@@ -166,7 +202,9 @@ private class CloudStreamExoController(
     var selectedSource by mutableStateOf<StreamSource?>(null)
     var currentSpeed by mutableFloatStateOf(1.0f)
     var currentResizeMode by mutableStateOf(PlayerResizeMode.FIT)
-    var volumeBoostPercent by mutableIntStateOf(100) // 100 / 125 / 150
+    var volumeBoostPercent by mutableIntStateOf(100) // 100 / 125 / 150 / 200
+    var subSize by mutableStateOf(SubSizeOption.NORMAL)
+    var subStyle by mutableStateOf(SubStyleOption.OUTLINE)
 
     var isResolving by mutableStateOf(initialSources.isEmpty())
     var hasStartedPlayback by mutableStateOf(false)
@@ -181,6 +219,7 @@ private class CloudStreamExoController(
     var isDraggingSlider by mutableStateOf(false)
     var sliderDragMs by mutableLongStateOf(0L)
 
+    var videoTracks by mutableStateOf<List<ExoTrackOption>>(emptyList())
     var audioTracks by mutableStateOf<List<ExoTrackOption>>(emptyList())
     var subtitleTracks by mutableStateOf<List<ExoTrackOption>>(emptyList())
 
@@ -262,14 +301,8 @@ private class CloudStreamExoController(
         val appCtx = ctx.applicationContext
         val renderersFactory = StreamXRenderersFactory(appCtx, enableFfmpegAudioFirst = true)
 
-        // CloudStream-style LoadControl: fast initial start + generous buffer to avoid stuttering.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 50_000,
-                /* bufferForPlaybackMs = */ 2_000,
-                /* bufferForPlaybackAfterRebufferMs = */ 4_000
-            )
+            .setBufferDurationsMs(15_000, 50_000, 2_000, 4_000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
@@ -280,7 +313,7 @@ private class CloudStreamExoController(
 
         return ExoPlayer.Builder(appCtx, renderersFactory)
             .setLoadControl(loadControl)
-            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+            .setAudioAttributes(audioAttributes, true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setSeekBackIncrementMs(10_000L)
             .setSeekForwardIncrementMs(10_000L)
@@ -304,13 +337,14 @@ private class CloudStreamExoController(
     }
 
     private fun gainMbForPercent(percent: Int): Int = when {
+        percent >= 200 -> 800
         percent >= 150 -> 500
         percent >= 125 -> 250
         else -> 0
     }
 
     fun applyVolumeBoost(percent: Int) {
-        volumeBoostPercent = percent.coerceIn(100, 150)
+        volumeBoostPercent = percent.coerceIn(100, 200)
         val gainMb = gainMbForPercent(volumeBoostPercent)
         runCatching {
             if (loudnessEnhancer == null && player.audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
@@ -385,6 +419,7 @@ private class CloudStreamExoController(
         isBuffering = true
         selectedSource = source
         hasStartedPlayback = true
+        videoTracks = emptyList()
         audioTracks = emptyList()
         subtitleTracks = emptyList()
 
@@ -395,11 +430,7 @@ private class CloudStreamExoController(
 
         val normalized = StreamUrlUtils.normalizeUrl(source.url)
         val isLocal = StreamUrlUtils.isLocalFile(normalized)
-
-        val uri = when {
-            normalized.startsWith("/") -> Uri.fromFile(File(normalized))
-            else -> Uri.parse(normalized)
-        }
+        val uri = if (normalized.startsWith("/")) Uri.fromFile(File(normalized)) else Uri.parse(normalized)
 
         val mediaItemBuilder = MediaItem.Builder().setUri(uri)
         if (!isLocal) {
@@ -461,11 +492,22 @@ private class CloudStreamExoController(
     }
 
     private fun rebuildTrackLists(tracks: Tracks) {
+        val video = mutableListOf<ExoTrackOption>()
         val audio = mutableListOf<ExoTrackOption>()
         val subs = mutableListOf<ExoTrackOption>()
 
         for (group in tracks.groups) {
             when (group.type) {
+                C.TRACK_TYPE_VIDEO -> {
+                    for (i in 0 until group.length) {
+                        if (!group.isTrackSupported(i)) continue
+                        val fmt = group.getTrackFormat(i)
+                        val res = if (fmt.height > 0) "${fmt.height}p" else "Video ${video.size + 1}"
+                        val fps = if (fmt.frameRate > 0f) " ${fmt.frameRate.toInt()}fps" else ""
+                        val mbps = if (fmt.bitrate > 0) String.format(Locale.US, " · %.1f Mbps", fmt.bitrate / 1_000_000f) else ""
+                        video.add(ExoTrackOption(group, i, "$res$fps$mbps", group.isTrackSelected(i)))
+                    }
+                }
                 C.TRACK_TYPE_AUDIO -> {
                     for (i in 0 until group.length) {
                         if (!group.isTrackSupported(i)) continue
@@ -499,16 +541,26 @@ private class CloudStreamExoController(
                 }
             }
         }
+        videoTracks = video.sortedByDescending { it.group.getTrackFormat(it.trackIndex).height }
         audioTracks = audio
         subtitleTracks = subs
     }
 
+    fun selectVideoTrack(option: ExoTrackOption?) {
+        val builder = player.trackSelectionParameters.buildUpon()
+        if (option == null) {
+            builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+        } else {
+            builder.setOverrideForType(TrackSelectionOverride(option.group.mediaTrackGroup, option.trackIndex))
+        }
+        player.trackSelectionParameters = builder.build()
+    }
+
     fun selectAudioTrack(option: ExoTrackOption) {
-        val params = player.trackSelectionParameters.buildUpon()
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setOverrideForType(TrackSelectionOverride(option.group.mediaTrackGroup, option.trackIndex))
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
             .build()
-        player.trackSelectionParameters = params
     }
 
     fun selectSubtitleTrack(option: ExoTrackOption?) {
@@ -560,8 +612,10 @@ private class CloudStreamExoController(
 }
 
 /**
- * StreamX Player powered by CloudStream 3's Media3 ExoPlayer 1.5.1 + NextLib FFmpeg engine.
- * Minimal UI, native SurfaceView smoothness, zero auto-switching, full external subtitle support.
+ * Full CloudStream 3 Player inside StreamX:
+ * PiP, In-Player Episodes Drawer, Tabbed Video/Audio/Subtitles Tracks + Subtitle Size/Style,
+ * Volume Boost (100-200%), Refresh Fresh Links, Skip Intro (+85s), Swipe-to-Seek,
+ * Rotate, Hold-for-2× Speed, Download, and External Player fallback.
  */
 @Composable
 fun StreamXPlayerScreen(
@@ -583,8 +637,16 @@ fun StreamXPlayerScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val activity = context as? Activity
+    // Re-read PiP mode whenever configuration changes
+    val configuration = LocalConfiguration.current
+    val isInPip = remember(configuration) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            activity?.isInPictureInPictureMode == true
+        } else false
+    }
 
     val preferredQuality by StreamXApp.instance.preferences.preferredQuality
         .collectAsState(initial = "1080p")
@@ -608,22 +670,30 @@ fun StreamXPlayerScreen(
 
     var showControls by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
+    var isLandscapeLocked by remember { mutableStateOf(true) }
     var controlsHideKey by remember { mutableLongStateOf(0L) }
     var isHolding2x by remember { mutableStateOf(false) }
 
     var showSourcesSheet by remember { mutableStateOf(false) }
-    var showAudioSheet by remember { mutableStateOf(false) }
-    var showSubtitleSheet by remember { mutableStateOf(false) }
+    var showTracksSheet by remember { mutableStateOf(false) }
+    var activeTracksTab by remember { mutableStateOf(TracksTab.VIDEO) }
     var showSpeedSheet by remember { mutableStateOf(false) }
+    var showEpisodesSheet by remember { mutableStateOf(false) }
 
-    // Landscape + immersive full-screen.
-    DisposableEffect(activity) {
+    // Landscape + immersive full-screen
+    DisposableEffect(activity, isLandscapeLocked, isInPip) {
         val window = activity?.window
         val insets = window?.let { WindowInsetsControllerCompat(it, it.decorView) }
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        insets?.hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
-        insets?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        if (!isInPip) {
+            insets?.hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
+            insets?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            activity?.requestedOrientation = if (isLandscapeLocked) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            }
+        }
         onDispose {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             insets?.show(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
@@ -631,19 +701,20 @@ fun StreamXPlayerScreen(
         }
     }
 
-    // Release player on exit.
     DisposableEffect(controller) {
         onDispose { controller.releaseAll() }
     }
 
-    // Lifecycle pause/resume.
     DisposableEffect(lifecycleOwner, controller) {
         var wasPlaying = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
-                    wasPlaying = controller.player.isPlaying
-                    if (wasPlaying) controller.player.pause()
+                    val inPipNow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity?.isInPictureInPictureMode == true
+                    if (!inPipNow) {
+                        wasPlaying = controller.player.isPlaying
+                        if (wasPlaying) controller.player.pause()
+                    }
                     controller.maybePersistProgress()
                 }
                 Lifecycle.Event.ON_RESUME -> {
@@ -714,9 +785,9 @@ fun StreamXPlayerScreen(
         }
     }
 
-    // Update seekbar ONLY while controls are visible (zero recompositions while hidden!).
-    LaunchedEffect(showControls, controller.isPlaying) {
-        if (showControls) {
+    // Update seekbar ONLY while controls are visible & not in PiP.
+    LaunchedEffect(showControls, controller.isPlaying, isInPip) {
+        if (showControls && !isInPip) {
             controller.syncProgressFromPlayer()
             while (controller.isPlaying) {
                 delay(350)
@@ -725,7 +796,6 @@ fun StreamXPlayerScreen(
         }
     }
 
-    // Quiet watch-history save every 4 seconds while playing.
     LaunchedEffect(controller.isPlaying) {
         while (controller.isPlaying) {
             delay(4_000)
@@ -733,7 +803,6 @@ fun StreamXPlayerScreen(
         }
     }
 
-    // Auto-hide HUD message.
     LaunchedEffect(controller.hudKey) {
         if (controller.hudText != null) {
             delay(850)
@@ -742,12 +811,11 @@ fun StreamXPlayerScreen(
         }
     }
 
-    // Auto-hide controls while playing.
     LaunchedEffect(showControls, controlsHideKey, controller.isPlaying, controller.isDraggingSlider) {
         if (showControls && controller.isPlaying && !isLocked && !controller.isDraggingSlider &&
-            !showSourcesSheet && !showAudioSheet && !showSubtitleSheet && !showSpeedSheet
+            !showSourcesSheet && !showTracksSheet && !showSpeedSheet && !showEpisodesSheet
         ) {
-            delay(3_200)
+            delay(3_500)
             showControls = false
         }
     }
@@ -761,7 +829,7 @@ fun StreamXPlayerScreen(
     val hasNext = currentEpIdx in 0 until allEpisodes.lastIndex
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        // CloudStream 3 native PlayerView (SurfaceView hardware overlay, zero lag).
+        // CloudStream 3 native PlayerView (SurfaceView hardware overlay + live subtitle style).
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
@@ -780,89 +848,150 @@ fun StreamXPlayerScreen(
                 if (view.player !== controller.player) view.player = controller.player
                 val desired = controller.currentResizeMode.exoResizeMode
                 if (view.resizeMode != desired) view.resizeMode = desired
+                view.subtitleView?.let { sv ->
+                    sv.setFractionalTextSize(controller.subSize.fraction)
+                    val style = when (controller.subStyle) {
+                        SubStyleOption.OUTLINE -> CaptionStyleCompat(
+                            AndroidColor.WHITE,
+                            AndroidColor.TRANSPARENT,
+                            AndroidColor.TRANSPARENT,
+                            CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                            AndroidColor.BLACK,
+                            null
+                        )
+                        SubStyleOption.BOXED -> CaptionStyleCompat(
+                            AndroidColor.WHITE,
+                            AndroidColor.argb(180, 0, 0, 0),
+                            AndroidColor.TRANSPARENT,
+                            CaptionStyleCompat.EDGE_TYPE_NONE,
+                            AndroidColor.TRANSPARENT,
+                            null
+                        )
+                        SubStyleOption.SHADOW -> CaptionStyleCompat(
+                            AndroidColor.WHITE,
+                            AndroidColor.TRANSPARENT,
+                            AndroidColor.TRANSPARENT,
+                            CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                            AndroidColor.BLACK,
+                            null
+                        )
+                    }
+                    sv.setStyle(style)
+                }
             },
             modifier = Modifier.fillMaxSize()
         )
 
-        // Lightweight touch gesture layer.
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(isLocked) {
-                    detectTapGestures(
-                        onTap = {
-                            if (isHolding2x) {
-                                isHolding2x = false
-                                controller.applyTempSpeed(controller.currentSpeed)
-                                return@detectTapGestures
-                            }
-                            showControls = !showControls
-                            controlsHideKey = System.currentTimeMillis()
-                        },
-                        onLongPress = {
-                            if (isLocked || !controller.hasStartedPlayback || controller.playbackError != null) {
-                                return@detectTapGestures
-                            }
-                            isHolding2x = true
-                            controller.applyTempSpeed(2.0f)
-                        },
-                        onPress = {
-                            tryAwaitRelease()
-                            if (isHolding2x) {
-                                isHolding2x = false
-                                controller.applyTempSpeed(controller.currentSpeed)
-                            }
-                        },
-                        onDoubleTap = { offset ->
-                            if (isLocked) return@detectTapGestures
-                            val w = size.width
-                            when {
-                                offset.x < w * 0.4f -> {
-                                    controller.commitSeek(
+        if (!isInPip) {
+            // Touch gesture layer: Tap, Hold-2x, Double-Tap ±10s, Vertical Brightness/Volume, Horizontal Swipe-to-Seek
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(isLocked) {
+                        detectTapGestures(
+                            onTap = {
+                                if (isHolding2x) {
+                                    isHolding2x = false
+                                    controller.applyTempSpeed(controller.currentSpeed)
+                                    return@detectTapGestures
+                                }
+                                showControls = !showControls
+                                controlsHideKey = System.currentTimeMillis()
+                            },
+                            onLongPress = {
+                                if (isLocked || !controller.hasStartedPlayback || controller.playbackError != null) {
+                                    return@detectTapGestures
+                                }
+                                isHolding2x = true
+                                controller.applyTempSpeed(2.0f)
+                            },
+                            onPress = {
+                                tryAwaitRelease()
+                                if (isHolding2x) {
+                                    isHolding2x = false
+                                    controller.applyTempSpeed(controller.currentSpeed)
+                                }
+                            },
+                            onDoubleTap = { offset ->
+                                if (isLocked) return@detectTapGestures
+                                val w = size.width
+                                when {
+                                    offset.x < w * 0.4f -> controller.commitSeek(
                                         (controller.safeCurrentPositionMs() - 10_000L).coerceAtLeast(0L),
                                         "-10s" to Icons.Default.Replay10
                                     )
+                                    offset.x > w * 0.6f -> {
+                                        val dur = controller.currentDurationMs()
+                                        val base = controller.safeCurrentPositionMs()
+                                        val target = if (dur > 0L) (base + 10_000L).coerceAtMost(dur) else base + 10_000L
+                                        controller.commitSeek(target, "+10s" to Icons.Default.Forward10)
+                                    }
+                                    else -> controller.togglePlayPause()
                                 }
-                                offset.x > w * 0.6f -> {
-                                    val dur = controller.currentDurationMs()
-                                    val base = controller.safeCurrentPositionMs()
-                                    val target = if (dur > 0L) (base + 10_000L).coerceAtMost(dur) else base + 10_000L
-                                    controller.commitSeek(target, "+10s" to Icons.Default.Forward10)
-                                }
-                                else -> controller.togglePlayPause()
+                                controlsHideKey = System.currentTimeMillis()
                             }
-                            controlsHideKey = System.currentTimeMillis()
-                        }
-                    )
-                }
-                .pointerInput(isLocked) {
-                    if (isLocked) return@pointerInput
-                    detectVerticalDragGestures { change, dragAmount ->
-                        val isLeft = change.position.x < size.width / 2f
-                        val delta = -dragAmount / size.height.coerceAtLeast(1).toFloat()
-                        if (isLeft && activity != null) {
-                            val lp = activity.window.attributes
-                            val curB = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
-                            val nextB = (curB + delta * 1.3f).coerceIn(0.03f, 1.0f)
-                            lp.screenBrightness = nextB
-                            activity.window.attributes = lp
-                            controller.showHud("${(nextB * 100).toInt()}%", Icons.Default.BrightnessHigh, nextB)
-                        } else {
-                            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                            val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                            if (abs(delta) > 0.015f) {
-                                val nextVol = (curVol + if (delta > 0) 1 else -1).coerceIn(0, maxVol)
-                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
-                                val frac = nextVol.toFloat() / maxVol.toFloat()
-                                controller.showHud("${(frac * 100).toInt()}%", Icons.AutoMirrored.Filled.VolumeUp, frac)
+                        )
+                    }
+                    .pointerInput(isLocked) {
+                        if (isLocked) return@pointerInput
+                        var startPosMs = 0L
+                        var accumulatedPx = 0f
+                        var targetSeekMs = -1L
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                startPosMs = controller.safeCurrentPositionMs()
+                                accumulatedPx = 0f
+                                targetSeekMs = -1L
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                val dur = controller.currentDurationMs()
+                                if (dur <= 0L || size.width <= 0) return@detectHorizontalDragGestures
+                                change.consume()
+                                accumulatedPx += dragAmount
+                                // Full screen width swipe = ±90 seconds (CloudStream feel)
+                                val deltaMs = ((accumulatedPx / size.width.toFloat()) * 90_000f).toLong()
+                                targetSeekMs = (startPosMs + deltaMs).coerceIn(0L, (dur - 1_000L).coerceAtLeast(0L))
+                                val sign = if (deltaMs >= 0) "+" else "-"
+                                controller.showHud(
+                                    "${StreamUrlUtils.formatTime(targetSeekMs)} ($sign${abs(deltaMs) / 1000}s)",
+                                    if (deltaMs >= 0) Icons.Default.Forward10 else Icons.Default.Replay10
+                                )
+                            },
+                            onDragEnd = {
+                                if (targetSeekMs >= 0L) controller.commitSeek(targetSeekMs)
+                                targetSeekMs = -1L
+                            },
+                            onDragCancel = { targetSeekMs = -1L }
+                        )
+                    }
+                    .pointerInput(isLocked) {
+                        if (isLocked) return@pointerInput
+                        detectVerticalDragGestures { change, dragAmount ->
+                            val isLeft = change.position.x < size.width / 2f
+                            val delta = -dragAmount / size.height.coerceAtLeast(1).toFloat()
+                            if (isLeft && activity != null) {
+                                val lp = activity.window.attributes
+                                val curB = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
+                                val nextB = (curB + delta * 1.3f).coerceIn(0.03f, 1.0f)
+                                lp.screenBrightness = nextB
+                                activity.window.attributes = lp
+                                controller.showHud("${(nextB * 100).toInt()}%", Icons.Default.BrightnessHigh, nextB)
+                            } else {
+                                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                if (abs(delta) > 0.015f) {
+                                    val nextVol = (curVol + if (delta > 0) 1 else -1).coerceIn(0, maxVol)
+                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
+                                    val frac = nextVol.toFloat() / maxVol.toFloat()
+                                    controller.showHud("${(frac * 100).toInt()}%", Icons.AutoMirrored.Filled.VolumeUp, frac)
+                                }
                             }
                         }
                     }
-                }
-        )
+            )
+        }
 
-        // 2x hold pill.
-        if (isHolding2x) {
+        if (isHolding2x && !isInPip) {
             Text(
                 text = "2× Speed",
                 color = Color.White,
@@ -887,35 +1016,25 @@ fun StreamXPlayerScreen(
             )
         }
 
-        // Minimal error overlay (manual controls only — never auto-switches streams).
+        // Error Overlay
         controller.playbackError?.let { errorMsg ->
             val errSrc = controller.selectedSource ?: controller.liveSources.firstOrNull()
             Box(
                 modifier = Modifier.fillMaxSize().background(Color(0xCC000000)),
                 contentAlignment = Alignment.Center
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(24.dp)
-                ) {
-                    Text(
-                        text = errorMsg,
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                    Text(errorMsg, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     Spacer(modifier = Modifier.height(16.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         MinimalPlayerButton(label = "Retry", accent = true) {
-                            if (errSrc != null) {
-                                controller.loadSource(errSrc, controller.safeCurrentPositionMs())
-                            }
+                            if (errSrc != null) controller.loadSource(errSrc, controller.safeCurrentPositionMs())
                         }
                         if (controller.liveSources.size > 1) {
                             MinimalPlayerButton(label = "Sources") { showSourcesSheet = true }
                         }
                         if (errSrc != null && StreamUrlUtils.isHttpUrl(errSrc.url)) {
-                            MinimalPlayerButton(label = "Open in VLC / External") {
+                            MinimalPlayerButton(label = "External") {
                                 if (!StreamUrlUtils.openInExternalPlayer(context, errSrc, mediaTitle)) {
                                     controller.showHud("No external player found")
                                 }
@@ -926,8 +1045,8 @@ fun StreamXPlayerScreen(
             }
         }
 
-        // Minimal HUD feedback (seek / brightness / volume).
-        if (controller.hudText != null) {
+        // Gesture HUD
+        if (controller.hudText != null && !isInPip) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
@@ -945,39 +1064,27 @@ fun StreamXPlayerScreen(
                 }
                 if (controller.hudMeter >= 0f) {
                     Spacer(modifier = Modifier.height(6.dp))
-                    Box(
-                        modifier = Modifier
-                            .width(96.dp)
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color(0x44FFFFFF))
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(controller.hudMeter.coerceIn(0f, 1f))
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(IosBlue)
-                        )
+                    Box(modifier = Modifier.width(96.dp).height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x44FFFFFF))) {
+                        Box(modifier = Modifier.fillMaxWidth(controller.hudMeter.coerceIn(0f, 1f)).height(3.dp).clip(RoundedCornerShape(2.dp)).background(IosBlue))
                     }
                 }
             }
         }
 
-        // Minimal controls overlay.
+        // CloudStream-feature-complete Controls Overlay
         AnimatedVisibility(
-            visible = showControls && !showInitialLoading,
+            visible = showControls && !showInitialLoading && !isInPip,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
         ) {
             Box(modifier = Modifier.fillMaxSize().background(ScrimBg)) {
-                // Top bar
+                // Top Bar: Back, Title, Quality, Rotate, PiP, Lock
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                         .align(Alignment.TopCenter),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1014,7 +1121,24 @@ fun StreamXPlayerScreen(
                                     .clickable { showSourcesSheet = true }
                                     .padding(horizontal = 10.dp, vertical = 5.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        IconButton(onClick = {
+                            isLandscapeLocked = !isLandscapeLocked
+                            controller.showHud(if (isLandscapeLocked) "Landscape" else "Auto-Rotate", Icons.Default.ScreenRotation)
+                        }) {
+                            Icon(Icons.Default.ScreenRotation, contentDescription = "Rotate", tint = Color.White, modifier = Modifier.size(20.dp))
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
+                            IconButton(onClick = {
+                                runCatching {
+                                    val params = PictureInPictureParams.Builder()
+                                        .setAspectRatio(Rational(16, 9))
+                                        .build()
+                                    activity.enterPictureInPictureMode(params)
+                                }
+                            }) {
+                                Icon(Icons.Default.PictureInPictureAlt, contentDescription = "PiP", tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
                         }
                     } else {
                         Spacer(modifier = Modifier.weight(1f))
@@ -1030,7 +1154,7 @@ fun StreamXPlayerScreen(
                 }
 
                 if (!isLocked) {
-                    // Center transport controls
+                    // Center Transport Controls
                     Row(
                         modifier = Modifier.align(Alignment.Center),
                         horizontalArrangement = Arrangement.spacedBy(28.dp),
@@ -1081,28 +1205,60 @@ fun StreamXPlayerScreen(
                         }
                     }
 
-                    // Bottom bar (isolated seekbar & action row)
+                    // Bottom Bar: Skip +85s pill, isolated seekbar, CloudStream full action row
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
-                            .padding(horizontal = 20.dp, vertical = 10.dp)
+                            .padding(horizontal = 20.dp, vertical = 8.dp)
                             .align(Alignment.BottomCenter)
                     ) {
+                        // CloudStream Skip OP / Intro (+85s) button
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .padding(bottom = 4.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0x88000000))
+                                    .clickable {
+                                        val dur = controller.currentDurationMs()
+                                        val base = controller.safeCurrentPositionMs()
+                                        val target = if (dur > 0L) (base + 85_000L).coerceAtMost(dur) else base + 85_000L
+                                        controller.commitSeek(target, "+85s" to Icons.Default.FastForward)
+                                        controlsHideKey = System.currentTimeMillis()
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Icon(Icons.Default.FastForward, contentDescription = "Skip 85s", tint = Color.White, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("+85s", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
                         MinimalExoSeekSection(
                             controller = controller,
                             onInteraction = { controlsHideKey = System.currentTimeMillis() }
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            MinimalPlayerAction(Icons.Default.HighQuality, "Sources") { showSourcesSheet = true }
-                            MinimalPlayerAction(Icons.Default.GraphicEq, "Audio") { showAudioSheet = true }
-                            MinimalPlayerAction(Icons.Default.ClosedCaption, "Subs") { showSubtitleSheet = true }
+                            MinimalPlayerAction(Icons.Default.HighQuality, "Links") { showSourcesSheet = true }
+                            MinimalPlayerAction(Icons.Default.Tune, "Tracks") {
+                                activeTracksTab = TracksTab.VIDEO
+                                showTracksSheet = true
+                            }
+                            MinimalPlayerAction(Icons.Default.ClosedCaption, "Subs") {
+                                activeTracksTab = TracksTab.SUBTITLES
+                                showTracksSheet = true
+                            }
                             MinimalPlayerAction(Icons.Default.Speed, "${controller.currentSpeed}x") { showSpeedSheet = true }
+                            if (allEpisodes.size > 1) {
+                                MinimalPlayerAction(Icons.AutoMirrored.Filled.PlaylistPlay, "Episodes") { showEpisodesSheet = true }
+                            }
                             val dlSrc = controller.selectedSource
                             if (onDownloadSource != null && dlSrc != null && !StreamUrlUtils.isLocalFile(dlSrc.url)) {
                                 MinimalPlayerAction(Icons.Default.Download, "Save") {
@@ -1122,7 +1278,7 @@ fun StreamXPlayerScreen(
         }
     }
 
-    // Sources Sheet
+    // Sources / Links Sheet (with Reload Fresh Links + External Player)
     if (showSourcesSheet) {
         ModalBottomSheet(onDismissRequest = { showSourcesSheet = false }, containerColor = SheetBg) {
             val sorted = SourceSelector.sortForDisplay(controller.liveSources)
@@ -1138,9 +1294,35 @@ fun StreamXPlayerScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Sources (${sorted.size})", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    if (controller.isResolving) {
-                        Text("Loading…", color = IosBlue, fontSize = 12.sp)
+                    Text("Links (${sorted.size})", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (controller.isResolving) {
+                            CircularProgressIndicator(color = IosBlue, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        } else if (onForceRefreshSourcesStreaming != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        controller.isResolving = true
+                                        scope.launch {
+                                            try {
+                                                onForceRefreshSourcesStreaming().collect { s ->
+                                                    controller.addDiscoveredSource(s)
+                                                }
+                                            } catch (_: Exception) {
+                                            } finally {
+                                                controller.isResolving = false
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Reload links", tint = IosBlue, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Reload", color = IosBlue, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
                     }
                 }
                 if (activeSrc != null && StreamUrlUtils.isHttpUrl(activeSrc.url)) {
@@ -1160,9 +1342,7 @@ fun StreamXPlayerScreen(
                             .fillMaxWidth()
                             .clickable {
                                 showSourcesSheet = false
-                                if (!active) {
-                                    controller.loadSource(src, controller.safeCurrentPositionMs())
-                                }
+                                if (!active) controller.loadSource(src, controller.safeCurrentPositionMs())
                             }
                             .padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1187,45 +1367,144 @@ fun StreamXPlayerScreen(
         }
     }
 
-    // Audio Tracks + Volume Boost Sheet
-    if (showAudioSheet) {
-        ModalBottomSheet(onDismissRequest = { showAudioSheet = false }, containerColor = SheetBg) {
+    // CloudStream 3 Tabbed Tracks Sheet (Video / Audio / Subtitles + Style & Volume Boost)
+    if (showTracksSheet) {
+        ModalBottomSheet(onDismissRequest = { showTracksSheet = false }, containerColor = SheetBg) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 6.dp)
             ) {
-                Text("Audio", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text("Tracks & Subtitles", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(100, 125, 150).forEach { pct ->
-                        MinimalPlayerChip("${pct}%", controller.volumeBoostPercent == pct, Modifier.weight(1f)) {
-                            controller.applyVolumeBoost(pct)
-                            controller.showHud("Audio ${pct}%", Icons.AutoMirrored.Filled.VolumeUp)
+                    TracksTab.entries.forEach { tab ->
+                        MinimalPlayerChip(tab.label, activeTracksTab == tab, Modifier.weight(1f)) {
+                            activeTracksTab = tab
                         }
                     }
                 }
                 Spacer(modifier = Modifier.height(12.dp))
-                if (controller.audioTracks.isEmpty()) {
-                    Text("Default FFmpeg/PCM audio active", color = Color(0x99FFFFFF), fontSize = 13.5.sp, modifier = Modifier.padding(vertical = 10.dp))
-                } else {
-                    controller.audioTracks.forEachIndexed { idx, opt ->
+
+                when (activeTracksTab) {
+                    TracksTab.VIDEO -> {
+                        val anyOverride = controller.videoTracks.any { it.isSelected } &&
+                            controller.player.trackSelectionParameters.overrides.values.any { it.type == C.TRACK_TYPE_VIDEO }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    controller.selectAudioTrack(opt)
-                                    showAudioSheet = false
+                                    controller.selectVideoTrack(null)
+                                    showTracksSheet = false
                                 }
                                 .padding(vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(opt.label, color = if (opt.isSelected) IosBlue else Color.White, fontSize = 14.sp)
-                            if (opt.isSelected) Icon(Icons.Default.Check, contentDescription = null, tint = IosBlue, modifier = Modifier.size(18.dp))
+                            Text("Auto (Adaptive)", color = if (!anyOverride) IosBlue else Color.White, fontSize = 14.sp)
+                            if (!anyOverride) Icon(Icons.Default.Check, contentDescription = null, tint = IosBlue, modifier = Modifier.size(18.dp))
                         }
-                        if (idx < controller.audioTracks.lastIndex) HorizontalDivider(color = Color(0x18FFFFFF))
+                        controller.videoTracks.forEach { opt ->
+                            HorizontalDivider(color = Color(0x18FFFFFF))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        controller.selectVideoTrack(opt)
+                                        showTracksSheet = false
+                                    }
+                                    .padding(vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(opt.label, color = if (opt.isSelected) IosBlue else Color.White, fontSize = 14.sp)
+                                if (opt.isSelected) Icon(Icons.Default.Check, contentDescription = null, tint = IosBlue, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    TracksTab.AUDIO -> {
+                        Text("Volume Boost", color = Color(0xAAFFFFFF), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(100, 125, 150, 200).forEach { pct ->
+                                MinimalPlayerChip("${pct}%", controller.volumeBoostPercent == pct, Modifier.weight(1f)) {
+                                    controller.applyVolumeBoost(pct)
+                                    controller.showHud("Audio ${pct}%", Icons.AutoMirrored.Filled.VolumeUp)
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        if (controller.audioTracks.isEmpty()) {
+                            Text("Default FFmpeg/PCM audio active", color = Color(0x99FFFFFF), fontSize = 13.5.sp, modifier = Modifier.padding(vertical = 10.dp))
+                        } else {
+                            controller.audioTracks.forEachIndexed { idx, opt ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            controller.selectAudioTrack(opt)
+                                            showTracksSheet = false
+                                        }
+                                        .padding(vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(opt.label, color = if (opt.isSelected) IosBlue else Color.White, fontSize = 14.sp)
+                                    if (opt.isSelected) Icon(Icons.Default.Check, contentDescription = null, tint = IosBlue, modifier = Modifier.size(18.dp))
+                                }
+                                if (idx < controller.audioTracks.lastIndex) HorizontalDivider(color = Color(0x18FFFFFF))
+                            }
+                        }
+                    }
+                    TracksTab.SUBTITLES -> {
+                        Text("Text Size", color = Color(0xAAFFFFFF), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SubSizeOption.entries.forEach { sz ->
+                                MinimalPlayerChip(sz.label, controller.subSize == sz, Modifier.weight(1f)) {
+                                    controller.subSize = sz
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("Style", color = Color(0xAAFFFFFF), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SubStyleOption.entries.forEach { st ->
+                                MinimalPlayerChip(st.label, controller.subStyle == st, Modifier.weight(1f)) {
+                                    controller.subStyle = st
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        val noneSelected = controller.subtitleTracks.none { it.isSelected }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    controller.selectSubtitleTrack(null)
+                                    showTracksSheet = false
+                                }
+                                .padding(vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Off", color = if (noneSelected) IosBlue else Color.White, fontSize = 14.sp)
+                            if (noneSelected) Icon(Icons.Default.Check, contentDescription = null, tint = IosBlue, modifier = Modifier.size(18.dp))
+                        }
+                        controller.subtitleTracks.forEach { opt ->
+                            HorizontalDivider(color = Color(0x18FFFFFF))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        controller.selectSubtitleTrack(opt)
+                                        showTracksSheet = false
+                                    }
+                                    .padding(vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(opt.label, color = if (opt.isSelected) IosBlue else Color.White, fontSize = 14.sp)
+                                if (opt.isSelected) Icon(Icons.Default.Check, contentDescription = null, tint = IosBlue, modifier = Modifier.size(18.dp))
+                            }
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(22.dp))
@@ -1233,57 +1512,80 @@ fun StreamXPlayerScreen(
         }
     }
 
-    // Subtitles Sheet (Embedded + External .cs3 Subtitles)
-    if (showSubtitleSheet) {
-        ModalBottomSheet(onDismissRequest = { showSubtitleSheet = false }, containerColor = SheetBg) {
+    // In-Player Episodes Drawer (CloudStream 3 style)
+    if (showEpisodesSheet && allEpisodes.size > 1) {
+        val seasons = remember(allEpisodes) { allEpisodes.map { it.seasonNumber }.distinct().sorted() }
+        var pickedSeason by remember(episode.seasonNumber) { mutableIntStateOf(episode.seasonNumber) }
+        val filtered = remember(allEpisodes, pickedSeason) {
+            if (seasons.size <= 1) allEpisodes else allEpisodes.filter { it.seasonNumber == pickedSeason }
+        }
+        ModalBottomSheet(onDismissRequest = { showEpisodesSheet = false }, containerColor = SheetBg) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 6.dp)
             ) {
-                Text("Subtitles", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(modifier = Modifier.height(10.dp))
-                val noneSelected = controller.subtitleTracks.none { it.isSelected }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            controller.selectSubtitleTrack(null)
-                            showSubtitleSheet = false
+                Text("Episodes (${filtered.size})", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                if (seasons.size > 1) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(seasons) { s ->
+                            MinimalPlayerChip("S$s", s == pickedSeason, Modifier.width(60.dp)) {
+                                pickedSeason = s
+                            }
                         }
-                        .padding(vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Off", color = if (noneSelected) IosBlue else Color.White, fontSize = 14.sp)
-                    if (noneSelected) Icon(Icons.Default.Check, contentDescription = null, tint = IosBlue, modifier = Modifier.size(18.dp))
+                    }
                 }
-                controller.subtitleTracks.forEach { opt ->
-                    HorizontalDivider(color = Color(0x18FFFFFF))
+                Spacer(modifier = Modifier.height(10.dp))
+                filtered.forEachIndexed { idx, ep ->
+                    val isCurrent = ep.id == episode.id
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                controller.selectSubtitleTrack(opt)
-                                showSubtitleSheet = false
+                                showEpisodesSheet = false
+                                if (!isCurrent) onNextEpisode(ep)
                             }
-                            .padding(vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .padding(vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(opt.label, color = if (opt.isSelected) IosBlue else Color.White, fontSize = 14.sp)
-                        if (opt.isSelected) Icon(Icons.Default.Check, contentDescription = null, tint = IosBlue, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "E${ep.episodeNumber}",
+                            color = if (isCurrent) IosBlue else Color(0xAAFFFFFF),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.width(46.dp)
+                        )
+                        Text(
+                            text = ep.title.ifBlank { "Episode ${ep.episodeNumber}" },
+                            color = if (isCurrent) IosBlue else Color.White,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isCurrent) {
+                            Text("Playing", color = IosBlue, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
+                    if (idx < filtered.lastIndex) HorizontalDivider(color = Color(0x18FFFFFF))
                 }
                 Spacer(modifier = Modifier.height(22.dp))
             }
         }
     }
 
-    // Speed Sheet
+    // Speed Sheet (0.25x – 3.0x)
     if (showSpeedSheet) {
-        val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+        val speeds = listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f)
         ModalBottomSheet(onDismissRequest = { showSpeedSheet = false }, containerColor = SheetBg) {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 6.dp)
+            ) {
                 Text("Speed", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.height(8.dp))
                 speeds.forEachIndexed { idx, s ->
@@ -1309,9 +1611,6 @@ fun StreamXPlayerScreen(
     }
 }
 
-/**
- * Isolated seekbar + timestamps so progress ticks ONLY recompose this tiny section.
- */
 @Composable
 private fun MinimalExoSeekSection(
     controller: CloudStreamExoController,
@@ -1464,11 +1763,11 @@ private fun MinimalPlayerAction(icon: ImageVector, label: String, onClick: () ->
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
         Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(17.dp))
-        Spacer(modifier = Modifier.width(5.dp))
-        Text(label, color = Color.White, fontSize = 11.5.sp)
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(label, color = Color.White, fontSize = 11.sp)
     }
 }
 
@@ -1483,12 +1782,7 @@ private fun MinimalPlayerButton(label: String, accent: Boolean = false, onClick:
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = label,
-            color = Color.White,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold
-        )
+        Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 

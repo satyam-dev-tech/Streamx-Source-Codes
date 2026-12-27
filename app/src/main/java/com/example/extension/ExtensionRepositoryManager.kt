@@ -1457,7 +1457,40 @@ class ExtensionRepositoryManager(
                     )
                 }
 
-                Log.d("Cs3ProviderAdapter", "[Details SUCCESS] Loaded details for '$title' (${episodesList.size} episode(s))")
+                val realSeasonsCount = episodesList.map { it.seasonNumber }.distinct().size.coerceAtLeast(1)
+                val realCast = runCatching {
+                    details.actors?.mapNotNull { it.actor.name.takeIf(String::isNotBlank) }.orEmpty()
+                }.getOrDefault(emptyList())
+                val realRecommendations = runCatching {
+                    details.recommendations.orEmpty().mapNotNull { rec ->
+                        val recContentId = rec.url.ifBlank { return@mapNotNull null }
+                        val recType = when (rec.type) {
+                            TvType.Movie, TvType.AnimeMovie -> ContentType.MOVIE
+                            TvType.TvSeries, TvType.Anime, TvType.AsianDrama, TvType.Cartoon, TvType.OVA -> ContentType.TV_SERIES
+                            TvType.Documentary -> ContentType.DOCUMENTARY
+                            else -> ContentType.MOVIE
+                        }
+                        val recPoster = rec.posterUrl.orEmpty()
+                        MediaItem(
+                            id = ProviderRef.encode(id, recContentId),
+                            title = rec.name,
+                            overview = "",
+                            posterUrl = recPoster,
+                            backdropUrl = recPoster,
+                            releaseYear = 0,
+                            genres = emptyList(),
+                            rating = 0.0,
+                            durationMinutes = 0,
+                            type = recType,
+                            contentId = recContentId,
+                            providerId = id,
+                            providerName = name
+                        )
+                    }.distinctBy { it.id }
+                }.getOrDefault(emptyList())
+                val realShareUrl = runCatching { details.url }.getOrDefault(contentId)
+
+                Log.d("Cs3ProviderAdapter", "[Details SUCCESS] Loaded details for '$title' (${episodesList.size} episode(s), $realSeasonsCount season(s), ${realRecommendations.size} recommendation(s))")
 
                 MediaItem(
                     id = fullId,
@@ -1470,10 +1503,14 @@ class ExtensionRepositoryManager(
                     rating = rating,
                     durationMinutes = durationMinutes,
                     type = contentType,
+                    seasonsCount = realSeasonsCount,
                     episodes = episodesList,
+                    cast = realCast,
                     contentId = contentId,
                     providerId = id,
-                    providerName = name
+                    providerName = name,
+                    recommendations = realRecommendations,
+                    shareUrl = realShareUrl
                 )
             } catch (e: Throwable) {
                 Log.e("Cs3ProviderAdapter", "[Details ERROR] MainAPI '${mainApi.name}' failed for '$contentId': ${e.message}", e)
