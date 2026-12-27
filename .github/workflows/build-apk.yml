@@ -49,46 +49,46 @@ jobs:
       - name: Run Deterministic Unit Tests
         run: |
           gradle :app:testDebugUnitTest \
+            --tests "com.example.SourceSelectorTest" \
             --tests "com.example.DownloadManagerLogicTest" \
             --tests "com.example.PlayerSeekMathTest" \
+            --tests "com.example.StreamXPlayerDiagnosticTest" \
             --tests "com.example.ExampleUnitTest" \
             --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
 
       - name: Build Debug APK
         run: |
           gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
-          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v4.6.0-PremiumPlayer.apk
-          ls -lh StreamX-v4.6.0-PremiumPlayer.apk
+          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v5.0.0-NewPlayer.apk
+          ls -lh StreamX-v5.0.0-NewPlayer.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v4.6.0-PremiumPlayer-apk
-          path: StreamX-v4.6.0-PremiumPlayer.apk
+          name: StreamX-v5.0.0-NewPlayer-apk
+          path: StreamX-v5.0.0-NewPlayer.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v4.6.0-premium-player"
-          SIZE=$(du -h StreamX-v4.6.0-PremiumPlayer.apk | cut -f1)
+          TAG="v5.0.0-new-player"
+          SIZE=$(du -h StreamX-v5.0.0-NewPlayer.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v4.6.0-PremiumPlayer.apk --clobber
+            gh release upload "$TAG" StreamX-v5.0.0-NewPlayer.apk --clobber
           else
-            gh release create "$TAG" StreamX-v4.6.0-PremiumPlayer.apk \
+            gh release create "$TAG" StreamX-v5.0.0-NewPlayer.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v4.6.0 — Premium Universal Player Fix" \
-              --notes "### Fixed & Upgraded in v4.6.0
-          - **Fixed \`ProgressiveRangeInterceptor\` breaking video proxies & extensionless HLS:** Only injects \`Range: bytes=0-\` on explicit progressive extensions (\`.mp4\`, \`.mkv\`, \`.webm\`, \`.mov\`, \`.m4v\`, \`.avi\`, \`.ts\`) and retries without \`Range\` on HTTP \`400/403/405/416/500/501/502\`.
-          - **Smart Tri-Path Auto-Recovery Player:**
-            1. Header sanitizer + automatic minimal-header retry on HTTP \`400/403\`.
-            2. Automatic extensionless **HLS** detection & \`PARSING_CONTAINER_UNSUPPORTED\` → \`HlsMediaSource\` retry inside ExoPlayer.
-            3. Automatic handoff to **LibVLC 3.6.5 (\`TextureView\` mode)** — eliminates Compose \`SurfaceView\` black-screen issues and removes unsupported \`:http-header\` option.
-            4. Automatic fallback to next backup source & fresh signed-URL refresh.
-            5. One-tap **Open External Player** button (VLC / MX Player / Just Player) on the error overlay for any stubborn HTTP stream.
-          - **Premium Playback UX:** Faster first frame (\`800ms\` target), **18s stuck-buffer watchdog**, **hold-for-2x speed** gesture, black shutter (no flash), hardened \`StereoDownmixAudioProcessor\`, and full diagnostic error readout.
-          - Includes all v4.5.0 turbo background download & performance optimizations.
+              --title "StreamX v5.0.0 — Brand-New Modular Player & Strict Quality Lock" \
+              --notes "### Replaced Player Fully in v5.0.0
+          - **Fixed 1080p automatically jumping back to 4K:**
+            - New \`SourceSelector\` with **Strict Quality Lock**: the moment you pick **1080p** (or \`720p\` / \`480p\`), auto-fallback and the stall watchdog **NEVER jump back up to 4K** — they only try backup streams at or below your locked quality (and show a **Locked · Unlock** indicator in Sources).
+            - Initial stream selection now honors **Settings → Preferred Quality** (default \`1080p\`), and smoothly corrects to \`1080p\` if \`4K\` arrives first during early stream discovery.
+          - **Clean Rewrite ([StreamXPlayerModels.kt], [StreamXPlayer.kt]):** Replaced the 2,506-line legacy monolith with a clean, state-driven \`StreamXPlayerController\` + zero circular \`lateinit var\` references.
+          - **Dual-Engine + External Player:** Media3 ExoPlayer + NextLib FFmpeg (4K hardware video + guaranteed AC-3/E-AC-3/DTS/TrueHD stereo audio), **LibVLC 3.6.5 (\`TextureView\` mode)** for zero Compose black screens & universal seeking, and one-tap **Open External Player**.
+          - **Smart Recovery & Premium Gestures:** Minimal-header HTTP \`400/403\` retry, extensionless HLS retry, 18s stall watchdog, live vertical brightness/volume **glass bar meters**, **hold-for-2× speed**, minimal zero-shiver seekbar, and full diagnostic error overlay.
+          - **Verified in CI:** \`SourceSelectorTest\`, \`DownloadManagerLogicTest\`, \`PlayerSeekMathTest\`, \`StreamXPlayerDiagnosticTest\`, \`ExampleUnitTest\` + full debug APK build.
           - APK Size: \`$SIZE\`"
           fi
