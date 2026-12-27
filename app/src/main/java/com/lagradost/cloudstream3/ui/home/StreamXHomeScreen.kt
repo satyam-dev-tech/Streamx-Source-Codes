@@ -113,6 +113,7 @@ import com.lagradost.cloudstream3.ui.result.ResultViewModel2
 import com.lagradost.cloudstream3.ui.result.getId
 import com.lagradost.cloudstream3.utils.DataStoreHelper.getResultWatchState
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 
 @Composable
 internal fun StreamXHome(
@@ -719,7 +720,10 @@ private fun HeroCarousel(
             }
         }
     }
-    LaunchedEffect(focus.apiName, focus.url) {
+    LaunchedEffect(focus.apiName, focus.url, motion, visible) {
+        if (!visible || detail != null) return@LaunchedEffect
+        // A poster crossed during a swipe may never become the settled title.
+        snapshotFlow { !motion.dragging && !motion.moving }.first { it }
         val loaded = viewModel.details(focus)
         detail = loaded
         if (loaded != null) {
@@ -737,8 +741,8 @@ private fun HeroCarousel(
             currentOnAmbient(palette.await(), image.await())
         }
     }
-    LaunchedEffect(motion.page, cards, visible, reduced) {
-        if (!visible || reduced) return@LaunchedEffect
+    LaunchedEffect(motion.page, cards, visible, reduced, motion.dragging, motion.moving) {
+        if (!visible || reduced || motion.dragging || motion.moving) return@LaunchedEffect
         val settledIndex = featuredIndex(motion.page, count)
         val offsets = when (count) {
             1 -> emptyList()

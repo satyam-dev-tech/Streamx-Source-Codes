@@ -386,11 +386,15 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
     }
 
     private fun updateTarget() {
-        val next = tabs.indexOfFirst { it.id == selectedItemId }
-        if (next < 0 || next == selectedIndex) return
+        val id = selectedItemId
+        val previous = selectedIndex
+        if (tabs.getOrNull(previous)?.id == id) return
+        val next = tabs.indexOfFirst { it.id == id }
+        if (next < 0) return
         selectedIndex = next
-        lensTarget = if (next <= lastSlot) next else -1
-        for (index in tabs.indices) tabs[index].refreshStyle(menu.getItem(index))
+        lensTarget = next
+        if (previous in tabs.indices) tabs[previous].refreshStyle(menu.getItem(previous))
+        tabs[next].refreshStyle(menu.getItem(next))
     }
 
     private fun visualTab(index: Int): TabView =
