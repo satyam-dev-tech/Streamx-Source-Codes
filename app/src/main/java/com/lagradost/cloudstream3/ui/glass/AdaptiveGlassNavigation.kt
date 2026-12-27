@@ -60,9 +60,7 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
     private val capsule = RectF()
     private val touchDragSupported = GraphicsQuality.tier(context) != GlassQuality.TV
     private val accessibility = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
-    private val searchBounds = RectF()
-    private val searchClip = Path()
-    private val lastSlot get() = tabs.lastIndex - 1
+    private val lastSlot get() = tabs.lastIndex
     private val clip = Path()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glassMatrix = Matrix()
@@ -192,7 +190,7 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
                             val centerY = geometry.top + geometry.height / 2f - press * density
                             lensBounds.set(centerX - halfWidth, centerY - halfHeight, centerX + halfWidth, centerY + halfHeight)
                             lensRadius = minOf(halfWidth, halfHeight)
-                            lensPaint.color = Color.argb(18 + (press * 20f).roundToInt(), 255, 255, 255)
+                            lensPaint.color = Color.argb(32 + (press * 20f).roundToInt(), 255, 255, 255)
                             val rimSave = canvas.save()
                             canvas.clipPath(clip)
                             canvas.drawRoundRect(lensBounds, lensRadius, lensRadius, lensPaint)
@@ -274,22 +272,14 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
         val inset = density
         val diameter = minOf(height - 2 * inset, 62 * density).coerceAtLeast(0f)
         val topEdge = (height - diameter) / 2f
-        val rtl = layoutDirection == View.LAYOUT_DIRECTION_RTL
-        val gap = 8f * density
-        val searchLeft = if (rtl) inset else width - inset - diameter
-        searchBounds.set(searchLeft, topEdge, searchLeft + diameter, topEdge + diameter)
-        searchClip.rewind()
-        searchClip.addOval(searchBounds, Path.Direction.CW)
-        capsule.set(if (rtl) searchBounds.right + gap else inset, topEdge,
-            if (rtl) width - inset else searchBounds.left - gap, topEdge + diameter)
+        capsule.set(inset, topEdge, width - inset, topEdge + diameter)
         val stride = if (lastSlot < 0) 0f else capsule.width() / (lastSlot + 1)
         val lensHeight = minOf(stride * .84f, diameter - 10 * density).coerceAtLeast(0f)
         lensGeometry = LensGeometry(capsule.left, capsule.centerY() - lensHeight / 2,
-            stride * .88f, lensHeight, stride)
+            stride * .96f, lensHeight, stride)
         clip.rewind()
         clip.addRoundRect(capsule, diameter / 2f, diameter / 2f, Path.Direction.CW)
-        tabs.lastOrNull()?.place(searchBounds.left.roundToInt(), searchBounds.top.roundToInt(),
-            searchBounds.right.roundToInt(), searchBounds.bottom.roundToInt())
+
         for (index in 0..lastSlot) {
             val start = capsule.left + stride * index
             val end = start + stride
@@ -414,7 +404,7 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
 
     private fun drawGlass(canvas: Canvas) {
         drawGlassSurface(canvas, capsule, clip)
-        drawGlassSurface(canvas, searchBounds, searchClip)
+
     }
 
     private fun drawGlassSurface(canvas: Canvas, bounds: RectF, shape: Path) {
@@ -488,7 +478,12 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
     }
 
     private inner class TabView(context: Context) : View(context) {
-        private val iconSize = (24 * density).roundToInt()
+        private val iconSize = (20 * density).roundToInt()
+        private val caption = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        }
+        private var title = ""
         private var sourceIcon: Drawable? = null
         private var icon: Drawable? = null
         private var tintTarget = 0
@@ -516,7 +511,7 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
             source.setTint(Color.WHITE)
             source.setBounds(1, 1, 1 + iconSize, 1 + iconSize)
             source.draw(Canvas(bitmap))
-            return IconRaster(bitmap, if (selected) 0xFFC5A1FF.toInt() else Color.WHITE)
+            return IconRaster(bitmap, if (selected) Color.WHITE else 0xFFA9A8AC.toInt())
         }
 
         fun bind(item: android.view.MenuItem) {
@@ -527,7 +522,9 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
         fun refreshStyle(item: android.view.MenuItem) {
             contentDescription = item.contentDescription ?: item.title
             val selected = item.isChecked
-            val tint = if (selected) 0xFFC5A1FF.toInt() else Color.WHITE
+            val tint = if (selected) Color.WHITE else 0xFFA9A8AC.toInt()
+            caption.color = tint
+            title = item.title?.toString().orEmpty()
             if (sourceIcon !== item.icon) {
                 sourceIcon = item.icon
                 icon = sourceIcon?.let { drawable ->
@@ -563,7 +560,11 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
 
         private fun updateIconBounds() {
             val left = (width - iconSize) / 2
-            val top = (height - iconSize) / 2
+            val top = (height * .30f - iconSize / 2f).roundToInt()
+            caption.textSize = minOf(10f * resources.displayMetrics.scaledDensity, height * .19f)
+            val available = (width - 6 * density).coerceAtLeast(1f)
+            val natural = caption.measureText(title)
+            if (natural > available) caption.textSize *= available / natural
             icon?.setBounds(left, top, left + iconSize, top + iconSize)
             val x = (this.left + left - 1).toFloat()
             val y = (this.top + top - 1).toFloat()
@@ -575,6 +576,8 @@ class AdaptiveGlassNavigation @JvmOverloads constructor(
         fun drawDockIcon(canvas: Canvas, moving: Boolean) {
             val raster = if (previousSelected) selectedRaster else outlineRaster
             raster ?: return
+            canvas.drawText(title, left + width / 2f,
+                top + height * .74f - (caption.ascent() + caption.descent()) / 2, caption)
             canvas.drawBitmap(raster.bitmap, iconBoundsInDock.left, iconBoundsInDock.top, raster.basePaint)
             if (moving && RectF.intersects(lensBounds, iconBoundsInDock)) {
                 // The cached bitmap has a transparent border. As a clamped alpha mask it

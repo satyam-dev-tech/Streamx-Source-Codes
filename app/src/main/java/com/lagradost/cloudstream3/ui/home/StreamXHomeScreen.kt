@@ -26,7 +26,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Animatable
@@ -39,6 +38,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlin.math.roundToInt
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -118,7 +122,8 @@ internal fun StreamXHome(
     resume: (SearchResponse, View) -> Unit,
     profile: () -> Unit,
     search: (String) -> Unit,
-    settings: () -> Unit,
+    downloads: () -> Unit,
+    discover: () -> Unit,
     extensions: () -> Unit,
     classic: () -> Unit,
     openPoster: (CatalogCard, View) -> Unit,
@@ -138,10 +143,7 @@ internal fun StreamXHome(
     val resumeNotice = remember { SnackbarHostState() }
     val context = LocalContext.current
     val view = LocalView.current
-    val accountRevision by DataStoreHelper.selectedAccountNumberFlow.collectAsStateWithLifecycle()
-    val avatar = remember(accountRevision) {
-        DataStoreHelper.accounts.firstOrNull { it.keyIndex == DataStoreHelper.selectedKeyIndex }?.image
-    }
+
     val scope = rememberCoroutineScope()
     val clearedMessage = stringResource(R.string.streamx_continue_cleared)
     val removalFailedMessage = stringResource(R.string.streamx_continue_failed)
@@ -164,24 +166,23 @@ internal fun StreamXHome(
     }
     var reducedMotion by remember { mutableStateOf(GlassMotion.reduced(context)) }
     var showOptions by remember { mutableStateOf(false) }
-    val toolbarDrag = rememberGlassToolbarDrag()
-    var pressedToolbarAction by remember { mutableStateOf<Int?>(null) }
-    fun updateToolbarPress(index: Int, pressed: Boolean) {
-        if (pressed) pressedToolbarAction = index
-        else if (pressedToolbarAction == index) pressedToolbarAction = null
-    }
-    var searchExpanded by rememberSaveable { mutableStateOf(false) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var category by rememberSaveable { mutableIntStateOf(0) }
+    var providersOpen by remember { mutableStateOf(false) }
     val active = selected?.takeIf { it in catalog.providers }
     val shelves = remember(catalog.shelves, active) {
         catalog.shelves.filter { active == null || it.provider == active }
     }
-    val featured = remember(shelves) {
-        val cards = shelves.flatMap { it.cards }.filter { !it.posterUrl.isNullOrBlank() }
-        (cards.filter { it.type == TvType.Movie || it.type == TvType.AnimeMovie } + cards)
-            .distinctBy { it.identity }.sortedByDescending { it.horizontal }.take(9)
+    val grouped = remember(shelves, active, category) {
+        groupShelves(shelves, active).mapNotNull { row ->
+            val matches = row.cards.filter { category == 0 || it.homeCategory() == category }
+            if (matches.isEmpty()) null else row.copy(cards = matches)
+        }
     }
-    val grouped = remember(shelves, active) { groupShelves(shelves, active) }
+    val featured = remember(grouped) {
+        val cards = grouped.asSequence().flatMap { it.cards.asSequence() }
+            .filter { !it.posterUrl.isNullOrBlank() }
+        (cards.filter { !it.horizontal } + cards).distinctBy { it.identity }.take(5).toList()
+    }
     val listState = rememberLazyListState()
     val carouselOnscreen by remember { derivedStateOf {
         val info = listState.layoutInfo
@@ -203,10 +204,7 @@ internal fun StreamXHome(
     val glassTint = remember { derivedStateOf { lerp(Color(0xFF202B39), topColor.value, .55f) } }
     val qualityRevision by GraphicsQuality.changes.collectAsStateWithLifecycle()
     val quality = remember(context, qualityRevision) { GraphicsQuality.tier(context) }
-    val scene = if (Build.VERSION.SDK_INT >= 31 && carouselOnscreen && quality == GlassQuality.FLAGSHIP) {
-        rememberGraphicsLayer()
-    } else null
-    val sceneOrigin = remember { mutableStateOf(Offset.Zero) }
+
     LaunchedEffect(featured.isEmpty()) {
         if (featured.isEmpty()) {
             ambientArtwork = null
@@ -216,9 +214,7 @@ internal fun StreamXHome(
 
     CompositionLocalProvider(LocalGlassTint provides lerp(Color(0xFF202B39), ambientColors.dominant, .55f)) {
     Box(Modifier.fillMaxSize().background(background)) {
-        HomeAmbientLighting(topColor, lowerColor, background, ambientArtwork.takeIf { carouselOnscreen && quality.sampleScale > 0f }, listState, reducedMotion, scene) {
-            sceneOrigin.value = it
-        }
+        HomeAmbientLighting(topColor, lowerColor, background, ambientArtwork.takeIf { carouselOnscreen && quality.sampleScale > 0f }, listState, reducedMotion, null) { }
         val safeBottom = streamXDockClearance()
         LazyColumn(
             state = listState,
@@ -231,7 +227,7 @@ internal fun StreamXHome(
                         HeroCarousel(
                             cards = featured,
                             reduced = reducedMotion,
-                            visible = carouselOnscreen && !searchExpanded,
+                            visible = carouselOnscreen && !showOptions && !providersOpen,
                             viewModel = viewModel,
                             onShow = openPoster,
                             onAmbient = { colors, artwork ->
@@ -257,66 +253,18 @@ internal fun StreamXHome(
                             },
                         )
                     } else {
-                        Spacer(Modifier.height(88.dp).statusBarsPadding())
+                        Spacer(Modifier.statusBarsPadding().height(122.dp))
                     }
                     Column(Modifier.fillMaxWidth().windowInsetsPadding(
                         WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                     ).padding(horizontal = 18.dp, vertical = 10.dp)) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                Modifier.weight(1f).padding(end = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                androidx.compose.foundation.Image(
-                                    painterResource(R.drawable.streamx_mark),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(38.dp),
-                                )
-                                Text(
-                                    stringResource(R.string.streamx_brand),
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Box {
-                                GlassToolbar(scene, sceneOrigin, glassTint, pressedToolbarAction, toolbarDrag, quality, showOptions, reducedMotion) {
-                                    GlassToolbarAction(stringResource(R.string.title_search), reducedMotion, 0, toolbarDrag, { updateToolbarPress(0, it) }, {
-                                        searchExpanded = !searchExpanded
-                                    }) {
-                                        Icon(painterResource(R.drawable.search_icon), null, Modifier.size(22.dp), tint = Color.White)
-                                    }
-                                    GlassToolbarAction(stringResource(R.string.streamx_profile), reducedMotion, 1, toolbarDrag, { updateToolbarPress(1, it) }, profile) {
-                                        if (avatar == null) {
-                                            Icon(painterResource(R.drawable.ic_outline_account_circle_24), null,
-                                                Modifier.size(23.dp), tint = Color.White)
-                                        } else {
-                                            AndroidView(
-                                                factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.CENTER_CROP } },
-                                                modifier = Modifier.size(24.dp).clip(CircleShape),
-                                                update = { icon ->
-                                                    if (icon.tag != avatar) {
-                                                        icon.tag = avatar
-                                                        icon.loadImage(avatar)
-                                                    }
-                                                },
-                                            )
-                                        }
-                                    }
-                                    GlassToolbarAction(stringResource(R.string.streamx_home_options), reducedMotion, 2, toolbarDrag, { updateToolbarPress(2, it) }, {
-                                        showOptions = true
-                                    }) {
-                                        Icon(painterResource(R.drawable.ic_baseline_more_vert_24), null,
-                                            Modifier.size(23.dp).rotate(90f), tint = Color.White)
-                                    }
-                                    GlassToolbarAction(stringResource(R.string.title_settings), reducedMotion, 3, toolbarDrag, { updateToolbarPress(3, it) }, settings) {
-                                        Icon(painterResource(R.drawable.settings_icon_outline), null, Modifier.size(21.dp), tint = Color.White)
+                                HeaderCircle(stringResource(R.string.streamx_home_options), { showOptions = true }) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("S", color = Color.White, fontSize = 18.sp)
+                                        PlayGlyph(Color.White, Modifier.size(8.dp))
                                     }
                                 }
                                 GlassToolbarMenu(
@@ -326,6 +274,10 @@ internal fun StreamXHome(
                                     tint = glassTint,
                                     onDismissRequest = { showOptions = false },
                                 ) {
+                                    DropdownMenuItem(text = { Text(stringResource(R.string.streamx_profile)) },
+                                        onClick = { showOptions = false; profile() })
+                                    DropdownMenuItem(text = { Text(active ?: stringResource(R.string.streamx_all_providers)) },
+                                        onClick = { showOptions = false; providersOpen = true })
                                     DropdownMenuItem(text = { Text(stringResource(R.string.streamx_manage_extensions), color = Color.White) }, onClick = {
                                         showOptions = false
                                         extensions()
@@ -352,44 +304,65 @@ internal fun StreamXHome(
                                     )
                                 }
                             }
-                        }
-                        AnimatedVisibility(
-                            visible = searchExpanded,
-                            enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(145)) + slideInVertically(tween(145)) { -it / 6 },
-                            exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(125)) + slideOutVertically(tween(125)) { -it / 6 },
-                        ) {
-                            FeaturedSearchField(searchQuery, { searchQuery = it }) {
-                                searchExpanded = false
-                                search(searchQuery.trim())
+                            Text(stringResource(R.string.streamx_brand), Modifier.weight(1f), color = Color.White,
+                                fontWeight = FontWeight.SemiBold, fontSize = 22.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                            HeaderCircle(stringResource(R.string.title_search), { search("") }) {
+                                Icon(painterResource(R.drawable.search_icon), null, Modifier.size(18.dp), tint = Color.White)
+                            }
+                            HeaderCircle(stringResource(R.string.title_downloads), downloads) {
+                                Icon(painterResource(R.drawable.netflix_download), null, Modifier.size(19.dp), tint = Color.White)
+                            }
+                            HeaderCircle(stringResource(R.string.streamx_discover), discover) {
+                                Canvas(Modifier.size(15.dp)) {
+                                    val side = size.width * .38f
+                                    for (i in 0..3) drawRect(Color.White,
+                                        Offset((i % 2) * (size.width - side), (i / 2) * (size.height - side)),
+                                        androidx.compose.ui.geometry.Size(side, side),
+                                        style = androidx.compose.ui.graphics.drawscope.Stroke(1.4.dp.toPx()))
+                                }
                             }
                         }
+                        Spacer(Modifier.height(10.dp))
+                        Row(Modifier.fillMaxWidth().clip(CircleShape).background(Color(0xCC202023))
+                            .border(.65.dp, Color(0x38FFFFFF), CircleShape).padding(3.dp)) {
+                            listOf("For You", "Movies", "TV Shows", "Anime").forEachIndexed { index, label ->
+                                val chosen = category == index
+                                Box(Modifier.weight(1f).heightIn(min = 34.dp).clip(CircleShape)
+                                    .background(if (chosen) Color(0xFF454548) else Color.Transparent)
+                                    .selectable(chosen, role = Role.Tab) { category = index },
+                                    contentAlignment = Alignment.Center) {
+                                    Text(label, color = if (chosen) Color.White else Color(0xFFB6B6BA),
+                                        fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        if (providersOpen) AlertDialog(onDismissRequest = { providersOpen = false },
+                            title = { Text(stringResource(R.string.streamx_all_providers)) },
+                            text = {
+                                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                                    item {
+                                        TextButton(onClick = { viewModel.select(null); providersOpen = false }) {
+                                            Text(stringResource(R.string.streamx_all_providers))
+                                        }
+                                    }
+                                    items(catalog.providers) { provider ->
+                                        TextButton(onClick = { viewModel.select(provider); providersOpen = false }) { Text(provider) }
+                                    }
+                                }
+                            }, confirmButton = {
+                                TextButton(onClick = { providersOpen = false }) { Text(stringResource(android.R.string.cancel)) }
+                            })
                     }
                 }
             }
 
-            if (catalog.providers.isNotEmpty()) {
-                item("provider-filter") {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        item {
-                            GlassAction(stringResource(R.string.streamx_all_providers), reducedMotion, primary = active == null) {
-                                viewModel.select(null)
-                            }
-                        }
-                        items(catalog.providers, key = { it }) { provider ->
-                            GlassAction(provider, reducedMotion, primary = active == provider) { viewModel.select(provider) }
-                        }
-                    }
-                }
-            }
 
             if (catalog.loading) {
                 item("loading") {
                     LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp))
                 }
-            } else if (shelves.isEmpty()) {
+            } else if (grouped.isEmpty()) {
                 item("empty") {
                     Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
@@ -448,7 +421,8 @@ internal fun StreamXHome(
             }
             items(grouped, key = { it.key }) { shelf ->
                 val title = shelf.labelRes?.let { stringResource(it) } ?: shelf.label
-                PosterShelf(title, shelf.cards) { open(it, false) }
+                PosterShelf(if (shelf.labelRes == R.string.streamx_home_trending) "Trending Now" else title,
+                    shelf.cards) { open(it, false) }
             }
             if (shelves.isNotEmpty() && (catalog.failed || catalog.searchableOnly.isNotEmpty())) {
                 item("providers-note") {
@@ -794,13 +768,13 @@ private fun HeroCarousel(
     }
 
     Column(
-        Modifier.fillMaxWidth().statusBarsPadding().padding(top = 74.dp, bottom = 8.dp),
+        Modifier.fillMaxWidth().statusBarsPadding().padding(top = 112.dp, bottom = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         val direction = if (LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Ltr) 1f else -1f
         BoxWithConstraints(Modifier.fillMaxWidth().clipToBounds()) {
-            val posterWidth = (maxWidth * .48f).coerceAtMost(255.dp)
-            val stride = posterWidth * .51f
+            val posterWidth = (maxWidth * .565f).coerceAtMost(255.dp)
+            val stride = posterWidth * 1.055f
             val stridePx = with(LocalDensity.current) { stride.toPx() }.coerceAtLeast(1f)
             val dragState = rememberDraggableState { pixels -> motion.dragBy(-pixels * direction / stridePx) }
             val gesture = if (count > 1) Modifier.draggable(
@@ -810,7 +784,7 @@ private fun HeroCarousel(
                 onDragStopped = { velocity -> motion.finishDrag(-velocity * direction / stridePx, reduced) },
             ) else Modifier
             Box(
-                Modifier.fillMaxWidth().height(posterWidth / .69f + 22.dp).then(gesture),
+                Modifier.fillMaxWidth().height(posterWidth / .64f + 22.dp).then(gesture),
                 contentAlignment = Alignment.Center,
             ) {
                 val neighbors = if (count > 1) -2..2 else 0..0
@@ -819,10 +793,10 @@ private fun HeroCarousel(
                     val card = cards[featuredIndex(absolutePage, count)]
                     key(absolutePage) {
                         val rank = abs(focusedPage - absolutePage)
-                        val active = rank == 0
+
                         val cardShape = RoundedCornerShape(19.dp)
                         Box(
-                            Modifier.width(posterWidth).aspectRatio(.69f)
+                            Modifier.width(posterWidth).aspectRatio(.64f)
                                 .zIndex(6f - rank)
                                 .graphicsLayer {
                                     val relative = absolutePage - motion.page - motion.offset
@@ -835,10 +809,10 @@ private fun HeroCarousel(
                                     scaleX = scale
                                     scaleY = scale
                                     rotationY = if (reduced) 0f else -relative.coerceIn(-1f, 1f) * direction * 10f
-                                    rotationZ = if (reduced) 0f else relative.coerceIn(-1f, 1f) * direction * 4f
+                                    rotationZ = if (reduced) 0f else relative.coerceIn(-1f, 1f) * direction * 1.5f
                                     cameraDistance = 16f * density
-                                    alpha = (1f - near * .12f - far * .16f) * ((1.76f - depth) / .61f).coerceIn(0f, 1f)
-                                }.shadow(if (active) 12.dp else 6.dp, cardShape)
+                                    alpha = (1f - near * .49f - far * .16f) * ((1.76f - depth) / .61f).coerceIn(0f, 1f)
+                                }.border(.7.dp, Color(0x46FFFFFF), cardShape)
                                 .clip(cardShape),
                         ) {
                             AndroidView(
@@ -866,25 +840,11 @@ private fun HeroCarousel(
                 }
             }
         }
-        Row(
-            Modifier.padding(top = 7.dp, bottom = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            cards.indices.forEach { index ->
-                val width by animateDpAsState(
-                    if (index == featuredIndex(focusedPage, count)) 18.dp else 5.dp,
-                    animationSpec = if (reduced) snap() else spring(stiffness = 480f),
-                    label = "active poster",
-                )
-                Box(Modifier.size(width, 5.dp).clip(CircleShape).background(
-                    if (index == featuredIndex(focusedPage, count)) Color.White else Color(0xFF83909D)
-                ))
-            }
-        }
-        val titleStyle = MaterialTheme.typography.headlineMedium.resolveFeaturedTypography(28f, 36f)
+        Spacer(Modifier.height(4.dp))
+        val titleStyle = MaterialTheme.typography.headlineMedium.resolveFeaturedTypography(23f, 29f)
         val metadataStyle = MaterialTheme.typography.bodyMedium.resolveFeaturedTypography(14f, 20f)
         val density = LocalDensity.current
-        val titleHeight = with(density) { titleStyle.lineHeight.toDp() * 2 }
+        val titleHeight = with(density) { titleStyle.lineHeight.toDp() }
         val metadataHeight = with(density) { metadataStyle.lineHeight.toDp() }
         AnimatedContent(
             targetState = focus,
@@ -897,7 +857,7 @@ private fun HeroCarousel(
             },
             label = "featured metadata",
         ) { card ->
-            val loaded = detail.takeIf { card == focus }
+
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -907,17 +867,17 @@ private fun HeroCarousel(
                     card.name, modifier = Modifier.height(titleHeight), style = titleStyle,
                     color = Color.White, fontWeight = FontWeight.SemiBold,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                val metadata = listOfNotNull(
-                    (loaded?.year ?: card.year)?.toString(),
-                    loaded?.tags?.firstOrNull(),
-                    loaded?.duration?.takeIf { it > 0 }?.let { stringResource(R.string.streamx_runtime_minutes, it) },
-                    (loaded?.score ?: card.score)?.toStringNull(minScore = 0.1, maxScore = 10),
-                ).joinToString("  ·  ")
+                val metadata = when (card.homeCategory()) {
+                    1 -> "Movie"
+                    2 -> "TV Show"
+                    3 -> "Anime"
+                    else -> card.year?.toString().orEmpty()
+                }
                 Text(
                     metadata, modifier = Modifier.height(metadataHeight),
-                    color = Color(0xFFE0E6EC), style = metadataStyle,
+                    color = Color(0xFFA7A7AC), style = metadataStyle,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
@@ -929,6 +889,22 @@ private fun HeroCarousel(
             onPlay = playFeatured,
             onBookmark = bookmarkFeatured,
         )
+        val dot = androidx.compose.animation.core.animateFloatAsState(
+            featuredIndex(focusedPage, count).toFloat(),
+            if (reduced) snap() else tween(150), label = "featured position"
+        )
+        Canvas(Modifier.padding(top = 14.dp, bottom = 3.dp).size((count * 12 + 10).dp, 5.dp)) {
+            val d = size.height
+            val stride = 12.dp.toPx()
+            val x = (size.width - (count - 1) * stride) / 2
+            val center = if (direction > 0) dot.value else count - 1 - dot.value
+            for (index in cards.indices) {
+                drawCircle(Color(0xFF38383A), d / 2, Offset(x + index * stride, d / 2))
+            }
+            drawRoundRect(Color(0xFFB6C6C2), Offset(x + center * stride - 9.dp.toPx(), 0f),
+                androidx.compose.ui.geometry.Size(18.dp.toPx(), d),
+                androidx.compose.ui.geometry.CornerRadius(d / 2))
+        }
     }
 }
 
@@ -941,18 +917,29 @@ private fun FeaturedActions(
 ) {
     val watchlist = stringResource(R.string.streamx_home_watchlist)
     val savedLabel = stringResource(R.string.streamx_home_saved)
-    FlowRow(
-        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 7.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        GlassAction(stringResource(R.string.streamx_home_play_now), reduced, primary = true, onClick = onPlay)
-        GlassAction(
-            if (saved) savedLabel else watchlist,
-            reduced,
-            sizeForLabel = if (saved) watchlist else savedLabel,
-            onClick = onBookmark,
-        )
+    Row(Modifier.padding(top = 15.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Button(onClick = onPlay, modifier = Modifier.heightIn(min = 44.dp).widthIn(min = 104.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)) {
+            PlayGlyph(Color.Black, Modifier.size(12.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Play", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        }
+        HeaderCircle(if (saved) savedLabel else watchlist, onBookmark) {
+            Canvas(Modifier.size(16.dp)) {
+                val size = this.size
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(size.width * .18f, .08f * size.height)
+                    lineTo(size.width * .82f, .08f * size.height)
+                    lineTo(size.width * .82f, .92f * size.height)
+                    lineTo(size.width * .5f, .71f * size.height)
+                    lineTo(size.width * .18f, .92f * size.height)
+                    close()
+                }
+                if (saved) drawPath(path, Color.White)
+                else drawPath(path, Color.White, style = androidx.compose.ui.graphics.drawscope.Stroke(1.4.dp.toPx()))
+            }
+        }
     }
 }
 
@@ -969,7 +956,28 @@ private fun PosterShelf(
         Row(Modifier.fillMaxWidth().padding(horizontal = 19.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold, color = Color.White)
-            headingAction?.invoke()
+            if (headingAction != null) headingAction() else {
+                var expanded by rememberSaveable(title) { mutableStateOf(false) }
+                TextButton(onClick = { expanded = true }) {
+                    Text("See All", color = Color(0xFF409CFF))
+                }
+                if (expanded) AlertDialog(
+                    onDismissRequest = { expanded = false },
+                    title = { Text(title) },
+                    text = {
+                        LazyColumn(Modifier.heightIn(max = 480.dp)) {
+                            items(posters, key = { "${it.apiName}\u0000${it.url}" }) { card ->
+                                Row(Modifier.fillMaxWidth().clickable { expanded = false; open(card) }.padding(vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Artwork(card, card.posterUrl, Modifier.size(52.dp, 76.dp).clip(RoundedCornerShape(8.dp)))
+                                    Text(card.name, Modifier.padding(start = 12.dp), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { expanded = false }) { Text(stringResource(android.R.string.ok)) } },
+                )
+            }
         }
         LazyRow(
             contentPadding = PaddingValues(horizontal = 18.dp),
@@ -985,7 +993,7 @@ private fun PosterShelf(
                 var showActions by remember { mutableStateOf(false) }
                 Box {
                     Column(
-                        Modifier.width(if (wide) 182.dp else 113.dp).clip(RoundedCornerShape(13.dp))
+                        Modifier.width(if (wide) 182.dp else 136.dp).clip(RoundedCornerShape(13.dp))
                             .combinedClickable(
                                 onClick = { open(card) },
                                 onLongClick = remove?.let { { showActions = true } },
@@ -1076,5 +1084,35 @@ internal fun groupShelves(shelves: List<HomeShelf>, selected: String?): List<Dis
         val label = if (selected == null) listOf(shelf.label, shelf.provider).filter { it.isNotBlank() }.joinToString(" · ")
         else shelf.label.ifBlank { shelf.provider }
         DisplayShelf("provider:${shelf.provider}:${shelf.label}", label, null, shelf.cards)
+    }
+}
+
+private fun CatalogCard.homeCategory(): Int = when (type?.name) {
+    "Movie" -> 1
+    "TvSeries", "AsianDrama", "Cartoon", "RealityTv" -> 2
+    "Anime", "AnimeMovie", "OVA" -> 3
+    else -> 0
+}
+
+@Composable
+private fun HeaderCircle(label: String, action: () -> Unit, content: @Composable () -> Unit) {
+    Box(Modifier.size(42.dp).clip(CircleShape).background(Color(0xAA202023))
+        .border(.7.dp, Color(0x45FFFFFF), CircleShape)
+        .semantics { contentDescription = label }
+        .clickable(role = Role.Button, onClick = action),
+        contentAlignment = Alignment.Center) { content() }
+}
+
+@Composable
+private fun PlayGlyph(color: Color, modifier: Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        drawPath(androidx.compose.ui.graphics.Path().apply {
+            moveTo(w * .14f, 0f)
+            lineTo(w, h / 2f)
+            lineTo(w * .14f, h)
+            close()
+        }, color)
     }
 }
