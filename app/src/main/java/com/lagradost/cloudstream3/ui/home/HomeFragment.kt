@@ -830,6 +830,33 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
             }
         }
 
+        var latestHomeMap: Map<String, HomeViewModel.ExpandableHomepageList> = emptyMap()
+        fun submitFilteredHomeRows() {
+            val tab = homeViewModel.selectedCategoryTab.value ?: HomeCategoryTab.FOR_YOU
+            val allLists = latestHomeMap.values
+            val filtered = if (tab == HomeCategoryTab.FOR_YOU) {
+                allLists.toList()
+            } else {
+                allLists.mapNotNull { exp ->
+                    val matching = exp.list.list.filter { tab.matches(it.type) }
+                    if (matching.isNotEmpty()) {
+                        exp.copy(list = exp.list.copy(list = matching.toMutableList()))
+                    } else null
+                }.ifEmpty { allLists.toList() }
+            }
+            (binding?.homeMasterRecycler?.adapter as? ParentItemAdapter)?.submitList(filtered.map {
+                it.copy(
+                    list = it.list.copy(list = it.list.list.toMutableList())
+                )
+            })
+        }
+
+        observe(homeViewModel.selectedCategoryTab) {
+            if (latestHomeMap.isNotEmpty()) {
+                submitFilteredHomeRows()
+            }
+        }
+
         observe(homeViewModel.page) { data ->
             binding.apply {
                 if (isLayout(TV or EMULATOR)) {
@@ -841,11 +868,8 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                 when (data) {
                     is Resource.Success -> {
                         val d = data.value
-                        (homeMasterRecycler.adapter as? ParentItemAdapter)?.submitList(d.values.map {
-                            it.copy(
-                                list = it.list.copy(list = it.list.list.toMutableList())
-                            )
-                        })
+                        latestHomeMap = d
+                        submitFilteredHomeRows()
 
                         saveHomepageToTV(d)
 

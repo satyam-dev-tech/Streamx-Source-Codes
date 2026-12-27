@@ -64,7 +64,7 @@ class APIRepository(val api: MainAPI) {
         }
 
         private var cacheIndex: Int = 0
-        const val CACHE_SIZE = 20
+        const val CACHE_SIZE = 80
 
         fun getTimeout(desired: Long?): Long {
             return (desired ?: DEFAULT_TIMEOUT).coerceIn(MIN_TIMEOUT, MAX_TIMEOUT)
@@ -89,8 +89,8 @@ class APIRepository(val api: MainAPI) {
                 val cached = cache.withLock {
                     var found: LoadResponse? = null
                     for (item in cache) {
-                        // 10 min save
-                        if (item.hash == lookingForHash && (unixTime - item.unixTime) < 60 * 10) {
+                        // 20 min save for snappy details reopening & hero pre-warming
+                        if (item.hash == lookingForHash && (unixTime - item.unixTime) < 60 * 20) {
                             found = item.response
                             break
                         }

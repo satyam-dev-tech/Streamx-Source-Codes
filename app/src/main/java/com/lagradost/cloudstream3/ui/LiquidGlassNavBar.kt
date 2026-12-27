@@ -15,7 +15,9 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,7 +55,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.R
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -66,21 +71,16 @@ private data class GlassNavItem(
     val selectedIconRes: Int = iconRes
 )
 
+// Exact 4-tab Liquid Glass navigation bar matching the user's screenshot (Downloads lives in Home top bar).
 private val LiquidGlassNavItems = listOf(
     GlassNavItem(R.id.navigation_home, "Home", R.drawable.home_icon_outline_24, R.drawable.home_icon_filled_24),
     GlassNavItem(R.id.navigation_search, "Search", R.drawable.search_icon),
     GlassNavItem(R.id.navigation_library, "Library", R.drawable.library_icon, R.drawable.library_icon_filled),
-    GlassNavItem(R.id.navigation_downloads, "Downloads", R.drawable.netflix_download),
     GlassNavItem(R.id.navigation_settings, "Settings", R.drawable.settings_icon_outline, R.drawable.settings_icon_filled)
 )
 
 /**
- * Floating iOS Liquid Glass bottom navigation pill wired directly to CloudStream's NavController.
- *
- * Features:
- * - Zero muddy outer shadows — crisp translucent dark glass with specular rim border.
- * - 120 Hz spring-physics sliding liquid glass indicator capsule.
- * - Tap OR hold-to-drag smoothly between tabs with haptic feedback on crossing tab boundaries.
+ * Floating iOS Liquid Glass 4-tab bottom navigation pill with icon + label and spring capsule.
  */
 @Composable
 fun LiquidGlassBottomNavBar(
@@ -90,8 +90,8 @@ fun LiquidGlassBottomNavBar(
 ) {
     AnimatedVisibility(
         visible = visible,
-        enter = slideInVertically(tween(240)) { it } + fadeIn(tween(180)),
-        exit = slideOutVertically(tween(180)) { it } + fadeOut(tween(130))
+        enter = slideInVertically(tween(220)) { it } + fadeIn(tween(160)),
+        exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(120))
     ) {
         val selectedIndex = LiquidGlassNavItems
             .indexOfFirst { it.destinationId == selectedDestinationId }
@@ -122,46 +122,46 @@ fun LiquidGlassBottomNavBar(
                     animate(
                         initialValue = start,
                         targetValue = target,
-                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f)
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 440f)
                     ) { value, velocity ->
                         indicatorPos = value
-                        stretchAmount = (abs(velocity) * 0.035f).coerceIn(0f, 0.22f)
+                        stretchAmount = (abs(velocity) * 0.03f).coerceIn(0f, 0.18f)
                     }
                     stretchAmount = 0f
                 }
             }
         }
 
-        val pillShape = RoundedCornerShape(32.dp)
-        val capsuleShape = RoundedCornerShape(26.dp)
+        val pillShape = RoundedCornerShape(34.dp)
+        val capsuleShape = RoundedCornerShape(28.dp)
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(horizontal = 18.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center
         ) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(60.dp)
+                    .height(66.dp)
                     .clip(pillShape)
                     .background(
                         Brush.verticalGradient(
                             listOf(
-                                Color(0xCC242428),
-                                Color(0xD8141417)
+                                Color(0xD826262A),
+                                Color(0xE016161A)
                             )
                         )
                     )
                     .border(
-                        width = 0.85.dp,
+                        width = 0.8.dp,
                         brush = Brush.linearGradient(
                             listOf(
-                                Color(0x66FFFFFF),
-                                Color(0x1EFFFFFF),
-                                Color(0x40FFFFFF)
+                                Color(0x52FFFFFF),
+                                Color(0x18FFFFFF),
+                                Color(0x36FFFFFF)
                             )
                         ),
                         shape = pillShape
@@ -188,7 +188,7 @@ fun LiquidGlassBottomNavBar(
                                 totalMoved += abs(change.positionChange().x)
                                 val frac = ((change.position.x - slotW * 0.5f) / slotW).coerceIn(0f, (count - 1).toFloat())
                                 indicatorPos = frac
-                                stretchAmount = if (totalMoved > 6f) 0.14f else 0f
+                                stretchAmount = if (totalMoved > 6f) 0.12f else 0f
                                 val hoveredIdx = frac.roundToInt().coerceIn(0, count - 1)
                                 if (hoveredIdx != lastHapticIdx) {
                                     lastHapticIdx = hoveredIdx
@@ -206,19 +206,16 @@ fun LiquidGlassBottomNavBar(
                                     initialValue = indicatorPos,
                                     targetValue = finalIdx.toFloat(),
                                     animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f)
-                                ) { value, _ ->
-                                    indicatorPos = value
-                                }
+                                ) { value, _ -> indicatorPos = value }
                                 stretchAmount = 0f
                             }
                         }
                     }
             ) {
-                val innerW = maxWidth
-                val slotW = innerW / count.toFloat()
+                val slotW = maxWidth / count.toFloat()
                 val slotWPx = with(density) { slotW.toPx() }
 
-                // Sliding Liquid Glass Active Capsule
+                // Elevated frosted glass active capsule (matching screenshot)
                 Box(
                     modifier = Modifier
                         .width(slotW)
@@ -226,27 +223,27 @@ fun LiquidGlassBottomNavBar(
                         .graphicsLayer {
                             translationX = indicatorPos * slotWPx
                             scaleX = 1f + stretchAmount
-                            scaleY = 1f - (stretchAmount * 0.25f)
+                            scaleY = 1f - (stretchAmount * 0.22f)
                         }
                         .clip(capsuleShape)
                         .background(
                             Brush.verticalGradient(
                                 listOf(
                                     Color(0x46FFFFFF),
-                                    Color(0x20FFFFFF)
+                                    Color(0x28FFFFFF)
                                 )
                             )
                         )
                         .border(
-                            width = 0.7.dp,
+                            width = 0.65.dp,
                             brush = Brush.verticalGradient(
-                                listOf(Color(0x88FFFFFF), Color(0x18FFFFFF))
+                                listOf(Color(0x68FFFFFF), Color(0x16FFFFFF))
                             ),
                             shape = capsuleShape
                         )
                 )
 
-                // Crisp Icon Row
+                // Icon + Label row
                 Row(
                     modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
@@ -254,7 +251,8 @@ fun LiquidGlassBottomNavBar(
                 ) {
                     LiquidGlassNavItems.forEachIndexed { idx, item ->
                         val active = idx == selectedIndex
-                        Box(
+                        val tint = if (active) Color.White else Color(0xFFB5B5BC)
+                        Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
@@ -263,19 +261,22 @@ fun LiquidGlassBottomNavBar(
                                     selected = active
                                     contentDescription = item.label
                                 },
-                            contentAlignment = Alignment.Center
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
                         ) {
                             Icon(
                                 painter = painterResource(if (active) item.selectedIconRes else item.iconRes),
                                 contentDescription = null,
-                                tint = if (active) Color(0xFF0A84FF) else Color(0xCCFFFFFF),
-                                modifier = Modifier
-                                    .size(23.dp)
-                                    .graphicsLayer {
-                                        val s = if (active) 1.08f else 1.0f
-                                        scaleX = s
-                                        scaleY = s
-                                    }
+                                tint = tint,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = item.label,
+                                color = tint,
+                                fontSize = 10.5.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1
                             )
                         }
                     }

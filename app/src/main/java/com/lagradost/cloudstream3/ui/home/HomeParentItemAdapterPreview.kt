@@ -58,7 +58,9 @@ import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showBottomDialog
 import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showOptionSelectStringRes
 import com.lagradost.cloudstream3.utils.UIHelper.fixPaddingStatusbarMargin
 import com.lagradost.cloudstream3.utils.UIHelper.fixPaddingStatusbarView
+import com.lagradost.cloudstream3.utils.UIHelper.navigate
 import com.lagradost.cloudstream3.utils.UIHelper.populateChips
+import com.lagradost.cloudstream3.utils.AppContextUtils.loadResult
 import androidx.core.graphics.toColorInt
 import com.lagradost.cloudstream3.ui.setRecycledViewPool
 
@@ -338,6 +340,15 @@ class HomeParentItemAdapterPreview(
         private val alternativeAccountPadding: View? =
             itemView.findViewById(R.id.alternative_account_padding)
 
+        private val streamxHeroCompose: androidx.compose.ui.platform.ComposeView? =
+            itemView.findViewById(R.id.streamx_home_hero_compose)
+        private val streamxHeroItemsState =
+            androidx.compose.runtime.mutableStateOf<List<SearchResponse>>(emptyList())
+        private val streamxSelectedTabState =
+            androidx.compose.runtime.mutableStateOf(HomeCategoryTab.FOR_YOU)
+        private var streamxHeroInitialized = false
+        private var streamxObserversAttached = false
+
         private val homeNonePadding: View = itemView.findViewById(R.id.home_none_padding)
 
         fun onSelect(item: LoadResponse, position: Int) {
@@ -494,9 +505,15 @@ class HomeParentItemAdapterPreview(
             }
         }
 
+        private fun isUsingStreamXHero(): Boolean =
+            binding is FragmentHomeHeadBinding &&
+                streamxHeroCompose != null &&
+                isLayout(com.lagradost.cloudstream3.ui.settings.Globals.PHONE)
+
         private val previewCallback: ViewPager2.OnPageChangeCallback =
             object : ViewPager2.OnPageChangeCallback() {
                 override fun onPageSelected(position: Int) {
+                    if (isUsingStreamXHero()) return
                     previewAdapter.apply {
                         if (position >= itemCount - 1 && hasMoreItems) {
                             hasMoreItems = false // don't make two requests
@@ -514,7 +531,7 @@ class HomeParentItemAdapterPreview(
                 }
 
                 override fun onPageScrollStateChanged(state: Int) {
-                    if (isLayout(com.lagradost.cloudstream3.ui.settings.Globals.PHONE)) {
+                    if (!isUsingStreamXHero() && isLayout(com.lagradost.cloudstream3.ui.settings.Globals.PHONE)) {
                         autoScrollHandler.removeCallbacks(autoScrollRunnable)
                         if (state == ViewPager2.SCROLL_STATE_IDLE) {
                             autoScrollHandler.postDelayed(autoScrollRunnable, autoScrollIntervalMs)
@@ -686,6 +703,21 @@ class HomeParentItemAdapterPreview(
         }
 
         private fun updatePreview(preview: Resource<Pair<Boolean, List<LoadResponse>>>) {
+            if (isUsingStreamXHero()) {
+                homeNonePadding.apply {
+                    val params = layoutParams
+                    params.height = 0
+                    layoutParams = params
+                }
+                homePreviewShimmer?.stopShimmer()
+                homePreviewShimmer?.isGone = true
+                previewViewpager.isGone = true
+                previewViewpagerText.isGone = true
+                alternativeAccountPadding?.isGone = true
+                streamxHeroCompose?.isVisible = true
+                return
+            }
+
             if (preview is Resource.Success) {
                 homeNonePadding.apply {
                     val params = layoutParams
@@ -816,36 +848,129 @@ class HomeParentItemAdapterPreview(
         }
 
         fun onViewAttachedToWindow() {
-            previewViewpager.registerOnPageChangeCallback(previewCallback)
-            if (isLayout(com.lagradost.cloudstream3.ui.settings.Globals.PHONE)) {
+            val useStreamXHero = isUsingStreamXHero()
+            if (!useStreamXHero) {
+                previewViewpager.registerOnPageChangeCallback(previewCallback)
+                if (isLayout(com.lagradost.cloudstream3.ui.settings.Globals.PHONE)) {
+                    autoScrollHandler.removeCallbacks(autoScrollRunnable)
+                    autoScrollHandler.postDelayed(autoScrollRunnable, autoScrollIntervalMs)
+                }
+            } else {
                 autoScrollHandler.removeCallbacks(autoScrollRunnable)
-                autoScrollHandler.postDelayed(autoScrollRunnable, autoScrollIntervalMs)
-            }
-
-            previewViewpager.apply {
-                observe(viewModel.preview) {
-                    updatePreview(it)
-                }
-                /*if (binding is FragmentHomeHeadTvBinding) {
-                    observe(viewModel.apiName) { name ->
-                        binding.homePreviewChangeApi.text = name
-                        binding.homePreviewReloadProvider.isGone = (name == noneApi.name)
-                    }
-                }*/
-                observe(viewModel.resumeWatching) {
-                    updateResume(it)
-                }
-                observe(viewModel.bookmarks) {
-                    updateBookmarks(it)
-                }
-                observe(viewModel.availableWatchStatusTypes) { (checked, visible) ->
-                    for ((chip, watch) in toggleList) {
-                        chip.apply {
-                            isVisible = visible.contains(watch)
-                            isChecked = checked.contains(watch)
+                homePreviewShimmer?.stopShimmer()
+                homePreviewShimmer?.isGone = true
+                previewViewpager.isGone = true
+                previewViewpagerText.isGone = true
+                alternativeAccountPadding?.isGone = true
+                streamxHeroCompose?.apply {
+                    isVisible = true
+                    if (!streamxHeroInitialized) {
+                        streamxHeroInitialized = true
+                        setViewCompositionStrategy(
+                            androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
+                        )
+                        setContent {
+                            StreamXHomeHero(
+                                items = streamxHeroItemsState.value,
+                                selectedTab = streamxSelectedTabState.value,
+                                onSelectTab = { tab ->
+                                    streamxSelectedTabState.value = tab
+                                    viewModel.selectCategoryTab(tab)
+                                },
+                                onSearchClick = {
+                                    activity?.navigate(R.id.navigation_search)
+                                },
+                                onDownloadsClick = {
+                                    activity?.navigate(R.id.navigation_downloads)
+                                },
+                                onExtensionsClick = {
+                                    activity?.navigate(R.id.navigation_settings_extensions)
+                                },
+                                onPosterClick = { item ->
+                                    viewModel.click(SearchClickCallback(SEARCH_ACTION_LOAD, itemView, 0, item))
+                                },
+                                onPlayClick = { item ->
+                                    loadResult(
+                                        item.url,
+                                        item.apiName,
+                                        item.name,
+                                        START_ACTION_RESUME_LATEST
+                                    )
+                                },
+                                onBookmarkClick = { item, onDone ->
+                                    val watchId = searchResponseWatchId(item)
+                                    val current = DataStoreHelper.getResultWatchState(watchId)
+                                    val target = if (current == WatchType.NONE) WatchType.PLANTOWATCH else WatchType.NONE
+                                    DataStoreHelper.setResultWatchState(watchId, target.internalId)
+                                    if (target != WatchType.NONE) {
+                                        val now = System.currentTimeMillis()
+                                        val existing = DataStoreHelper.getBookmarkedData(watchId)
+                                        DataStoreHelper.setBookmarkedData(
+                                            watchId,
+                                            DataStoreHelper.BookmarkedData(
+                                                bookmarkedTime = existing?.bookmarkedTime ?: now,
+                                                id = watchId,
+                                                latestUpdatedTime = now,
+                                                name = item.name,
+                                                url = item.url,
+                                                apiName = item.apiName,
+                                                type = item.type,
+                                                posterUrl = item.posterUrl,
+                                                year = null,
+                                                syncData = existing?.syncData,
+                                                quality = item.quality,
+                                                posterHeaders = item.posterHeaders,
+                                                score = item.score
+                                            )
+                                        )
+                                    }
+                                    MainActivity.bookmarksUpdatedEvent(true)
+                                    MainActivity.reloadLibraryEvent(true)
+                                    viewModel.reloadStored()
+                                    onDone()
+                                },
+                                onHeroFocused = { item ->
+                                    viewModel.prewarmItem(item)
+                                }
+                            )
                         }
                     }
-                    toggleListHolder?.isGone = visible.isEmpty()
+                }
+            }
+
+            if (!streamxObserversAttached) {
+                streamxObserversAttached = true
+                previewViewpager.apply {
+                    observe(viewModel.heroItems) { items ->
+                        streamxHeroItemsState.value = items
+                    }
+                    observe(viewModel.selectedCategoryTab) { tab ->
+                        streamxSelectedTabState.value = tab
+                    }
+                    observe(viewModel.preview) {
+                        updatePreview(it)
+                    }
+                    /*if (binding is FragmentHomeHeadTvBinding) {
+                        observe(viewModel.apiName) { name ->
+                            binding.homePreviewChangeApi.text = name
+                            binding.homePreviewReloadProvider.isGone = (name == noneApi.name)
+                        }
+                    }*/
+                    observe(viewModel.resumeWatching) {
+                        updateResume(it)
+                    }
+                    observe(viewModel.bookmarks) {
+                        updateBookmarks(it)
+                    }
+                    observe(viewModel.availableWatchStatusTypes) { (checked, visible) ->
+                        for ((chip, watch) in toggleList) {
+                            chip.apply {
+                                isVisible = visible.contains(watch)
+                                isChecked = checked.contains(watch)
+                            }
+                        }
+                        toggleListHolder?.isGone = visible.isEmpty()
+                    }
                 }
             }
         }

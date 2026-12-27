@@ -163,6 +163,9 @@ open class ParentItemAdapter(
                 homeChildMoreInfo.setOnClickListener {
                     moreInfoClickCallback.invoke(item)
                 }
+                (homeChildMoreInfo.parent as? View)?.setOnClickListener {
+                    moreInfoClickCallback.invoke(item)
+                }
             }
         }
     }

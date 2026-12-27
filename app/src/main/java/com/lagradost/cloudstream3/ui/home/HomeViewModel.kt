@@ -209,6 +209,27 @@ class HomeViewModel : ViewModel() {
         _bookmarks.postValue(Pair(true, list))
     }
 
+    private val _heroItems = MutableLiveData<List<SearchResponse>>(emptyList())
+    val heroItems: LiveData<List<SearchResponse>> = _heroItems
+
+    private val _selectedCategoryTab = MutableLiveData(HomeCategoryTab.FOR_YOU)
+    val selectedCategoryTab: LiveData<HomeCategoryTab> = _selectedCategoryTab
+
+    fun selectCategoryTab(tab: HomeCategoryTab) {
+        if (_selectedCategoryTab.value != tab) {
+            _selectedCategoryTab.postValue(tab)
+        }
+    }
+
+    private val prewarmedUrls: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    fun prewarmItem(item: SearchResponse) {
+        val url = item.url
+        if (url.isBlank() || !prewarmedUrls.add(url)) return
+        ioSafe {
+            runCatching { repo?.load(url) }
+        }
+    }
+
     private var onGoingLoad: Job? = null
     private var isCurrentlyLoadingName: String? = null
     private var isAutoPickedLoad: Boolean = false
@@ -378,43 +399,6 @@ class HomeViewModel : ViewModel() {
 
                     val items = data.value.mapNotNull { it?.items }.flatten()
 
-
-                    previewResponses.clear()
-                    previewResponsesAdded.clear()
-
-                    //val home = data.value
-                    if (items.isNotEmpty()) {
-                        val currentList =
-                            items.shuffled().filter { it.list.isNotEmpty() }
-                                .flatMap { it.list }
-                                .distinctBy { it.url }.toList()
-
-                        if (currentList.isNotEmpty()) {
-                            val randomItems =
-                                context?.filterSearchResultByFilmQuality(currentList.shuffled())
-                                    ?: currentList.shuffled()
-
-                            updatePreviewResponses(
-                                previewResponses,
-                                previewResponsesAdded,
-                                randomItems,
-                                3
-                            )
-
-                            _randomItems.postValue(randomItems)
-                            currentShuffledList = randomItems
-                        }
-                    }
-                    if (previewResponses.isEmpty()) {
-                        _preview.postValue(
-                            Resource.Failure(
-                                false,
-                                "No homepage responses"
-                            )
-                        )
-                    } else {
-                        _preview.postValue(Resource.Success((previewResponsesAdded.size < currentShuffledList.size) to previewResponses))
-                    }
                     if (expandable.isEmpty()) {
                         val fallback = if (isAutoPickedLoad) pickNextAutoHomeApi(excludeName = api.name) else null
                         if (fallback != null) {
@@ -423,9 +407,42 @@ class HomeViewModel : ViewModel() {
                             return@ioSafe
                         }
                     }
+
+                    // Build instant hero list directly from SearchResponse (zero blocking HTTP calls!).
+                    val distinctList = items
+                        .filter { it.list.isNotEmpty() }
+                        .flatMap { it.list }
+                        .distinctBy { it.url }
+                        .toList()
+                    val filteredHero = (context?.filterSearchResultByFilmQuality(distinctList) ?: distinctList)
+                    val topHero = filteredHero.filter { !it.posterUrl.isNullOrBlank() }.ifEmpty { filteredHero }
+                    _heroItems.postValue(topHero)
+                    _randomItems.postValue(topHero)
+                    currentShuffledList = topHero.shuffled()
+
+                    // INSTANTLY publish Home page rows BEFORE any detail pre-fetching!
                     _page.postValue(Resource.Success(expandable))
+
+                    // Background non-blocking pre-warm of top 3 hero items into APIRepository cache
+                    // so clicking Play or a hero poster opens CloudStream's Details page instantly.
+                    addJob?.cancel()
+                    addJob = ioSafe {
+                        previewResponses.clear()
+                        previewResponsesAdded.clear()
+                        val prewarmTargets = topHero.take(3)
+                        val loaded = prewarmTargets.amap { sr ->
+                            repo?.load(sr.url)
+                        }.mapNotNull { if (it is Resource.Success) it.value else null }
+                        if (loaded.isNotEmpty()) {
+                            previewResponses.addAll(loaded)
+                            _preview.postValue(Resource.Success(false to previewResponses))
+                        } else {
+                            _preview.postValue(Resource.Failure(false, "No homepage responses"))
+                        }
+                    }
                 } catch (e: Exception) {
                     _randomItems.postValue(emptyList())
+                    _heroItems.postValue(emptyList())
                     logError(e)
                 }
             }
