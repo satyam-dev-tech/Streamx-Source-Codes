@@ -428,10 +428,19 @@ fun StreamXMainApp() {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(StreamXDarkBg)
-                        .graphicsLayer {
-                            translationX = edgeDragOffsetState.value
-                        }
+                        .background(
+                            if (screen is StreamXScreen.Player) androidx.compose.ui.graphics.Color.Black
+                            else StreamXDarkBg
+                        )
+                        .then(
+                            if (screen is StreamXScreen.Player) {
+                                Modifier
+                            } else {
+                                Modifier.graphicsLayer {
+                                    translationX = edgeDragOffsetState.value
+                                }
+                            }
+                        )
                 ) {
                     when (screen) {
                         is StreamXScreen.Details -> {

@@ -59,35 +59,35 @@ jobs:
       - name: Build Debug APK
         run: |
           gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
-          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v5.1.0-VLCOnlyPlayer.apk
-          ls -lh StreamX-v5.1.0-VLCOnlyPlayer.apk
+          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v5.2.0-MinimalVLCPlayer.apk
+          ls -lh StreamX-v5.2.0-MinimalVLCPlayer.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v5.1.0-VLCOnlyPlayer-apk
-          path: StreamX-v5.1.0-VLCOnlyPlayer.apk
+          name: StreamX-v5.2.0-MinimalVLCPlayer-apk
+          path: StreamX-v5.2.0-MinimalVLCPlayer.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v5.1.0-vlc-only-player"
-          SIZE=$(du -h StreamX-v5.1.0-VLCOnlyPlayer.apk | cut -f1)
+          TAG="v5.2.0-minimal-vlc-player"
+          SIZE=$(du -h StreamX-v5.2.0-MinimalVLCPlayer.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v5.1.0-VLCOnlyPlayer.apk --clobber
+            gh release upload "$TAG" StreamX-v5.2.0-MinimalVLCPlayer.apk --clobber
           else
-            gh release create "$TAG" StreamX-v5.1.0-VLCOnlyPlayer.apk \
+            gh release create "$TAG" StreamX-v5.2.0-MinimalVLCPlayer.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v5.1.0 — Pure VLC Player Only (No ExoPlayer)" \
-              --notes "### Replaced Fully with Pure VLC 3.6.5 Player
-          - **ZERO ExoPlayer inside the player:** Completely removed ExoPlayer, \`PlayerView\`, and dual-engine switching from \`StreamXPlayer.kt\` and \`StreamXPlayerModels.kt\`.
-          - **Unmistakable VLC Player UI:** Signature VLC orange minimal seekbar, Play button, \`VLC HW / SW · Quality\` top pill, **HW ↔ SW Decode** switcher in Quality sheet, **VLC Audio Volume Boost (100% / 125% / 150%)**, and **Open in External VLC / MX Player**.
-          - **3-step auto-recovery per stream:** (1) HW decode + headers → (2) SW decode + headers → (3) SW decode + clean UA (no Referer).
-          - **Strict Quality Lock preserved:** Picking **1080p** (or \`720p\`/\`480p\`) locks fallback to \`≤\` your chosen quality — **never jumps back up to 4K**.
-          - **Universal Codec & Seek Support:** \`TextureView\` surface (no Compose black screen), native FFmpeg audio for AC-3/E-AC-3/DTS/TrueHD/AAC/Opus, auto-selects first audio track, hold-for-2× speed, brightness/volume glass meters, 18s stall watchdog, offline playback.
+              --title "StreamX v5.2.0 — Minimal Zero-Lag VLC Player" \
+              --notes "### Minimal, Smooth, Zero Auto-Switch VLC Player
+          - **Fixed Lag & Stutter:** Switched LibVLC from \`TextureView\` to native **\`SurfaceView\` Hardware Overlay** (\`textureView = false\`) for zero-copy rendering, skipped \`graphicsLayer\` wrapping on the Player screen, removed \`--skip-frames\`, and isolated the seekbar/timer so playback ticks do NOT recompose the video screen (zero recompositions while controls are hidden).
+          - **Main-Thread Safe Events:** Dispatched LibVLC callbacks through \`Handler(Looper.getMainLooper())\` using native event values (\`event.timeChanged\`, \`event.lengthChanged\`) and removed the redundant 500ms JNI polling loop.
+          - **Zero Auto-Switching:** Completely removed the 18s stall watchdog, automatic SW/header reloads, automatic fallback switching to other streams, and early-discovery stream swaps. Once playback starts, it **stays on that exact stream** until you change it.
+          - **Minimal Clean UI:** Lightweight dark overlay, crisp VLC orange play button and minimal zero-shiver seekbar, simple top bar, and clean sheets for Sources (with HW/SW toggle + External Player), Audio (100%/125%/150% boost + track picker), Subtitles, Speed, Aspect Ratio, and Download.
+          - **Safe Guarded EndReached:** Only advances to the next episode when truly near the end of the video.
           - **Verified in CI:** \`SourceSelectorTest\`, \`DownloadManagerLogicTest\`, \`PlayerSeekMathTest\`, \`StreamXPlayerDiagnosticTest\`, \`ExampleUnitTest\` + full debug APK build.
           - APK Size: \`$SIZE\`"
           fi
