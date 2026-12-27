@@ -59,6 +59,16 @@ data class DownloadMetrics(
     val progress: Float = 0f
 )
 
+data class DownloadNotificationSummary(
+    val activeCount: Int,
+    val title: String,
+    val downloadedBytes: Long,
+    val totalBytes: Long,
+    val bytesPerSecond: Long,
+    val etaSeconds: Long,
+    val progressPercent: Int
+)
+
 private data class DownloadSegment(
     val index: Int,
     val start: Long,
@@ -79,11 +89,13 @@ private data class HlsSegment(
 /**
  * Resilient offline download manager for movies & episodes:
  * - Deterministic short SHA-256 filenames (`dl_<16-hex>`) eliminate `ENAMETOOLONG` crashes on long
- *   CloudStream `.cs3` URL IDs!
- * - Preserves & safely sanitizes custom HTTP headers across pause/resume/retry.
+ *   CloudStream `.cs3` URL IDs.
+ * - Backed by `DownloadForegroundService` (dataSync + WakeLock + WifiLock + live notification)
+ *   so downloads keep running when leaving the app or swiping it away from Recents.
+ * - Shared `AtomicLong` `totalBytesRef` + byte-by-byte HLS streaming progress ensure smooth,
+ *   accurate live percentages for progressive MP4/MKV and HLS `.m3u8` downloads.
  * - Parallel HTTP Range segmentation with 3x segment retry AND automatic fallback to single-stream
  *   HTTP/1.1 download if a CDN rejects/throttles parallel Range connections.
- * - Full HLS (`.m3u8`) offline downloader supporting master playlists, `#EXT-X-MAP`, and AES-128 keys.
  * - Captures and exposes exact failure reasons (`failureReasons`) for transparent UI debugging.
  */
 class DownloadManager(
@@ -116,15 +128,103 @@ class DownloadManager(
             }
             return "dl_$hex"
         }
+
+        private fun parseTotalFromContentRange(header: String?): Long {
+            if (header.isNullOrBlank()) return -1L
+            val slashIdx = header.lastIndexOf('/')
+            if (slashIdx < 0 || slashIdx == header.lastIndex) return -1L
+            return header.substring(slashIdx + 1).trim().toLongOrNull()?.takeIf { it > 0L } ?: -1L
+        }
     }
 
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val activeTitles = ConcurrentHashMap<String, String>()
 
     private val _liveMetrics = MutableStateFlow<Map<String, DownloadMetrics>>(emptyMap())
     val liveMetrics: StateFlow<Map<String, DownloadMetrics>> = _liveMetrics.asStateFlow()
 
+    private val _activeDownloadSummary = MutableStateFlow<DownloadNotificationSummary?>(null)
+    val activeDownloadSummary: StateFlow<DownloadNotificationSummary?> = _activeDownloadSummary.asStateFlow()
+
     private val _failureReasons = MutableStateFlow<Map<String, String>>(emptyMap())
     val failureReasons: StateFlow<Map<String, String>> = _failureReasons.asStateFlow()
+
+    init {
+        recoverStaleDownloads()
+    }
+
+    private fun recoverStaleDownloads() {
+        coroutineScope.launch {
+            runCatching {
+                val snapshot = downloadDao.getAllDownloads().first()
+                snapshot.forEach { entity ->
+                    if ((entity.status == DownloadStatus.DOWNLOADING.name ||
+                            entity.status == DownloadStatus.QUEUED.name) &&
+                        activeJobs[entity.id]?.isActive != true
+                    ) {
+                        downloadDao.insertOrUpdate(entity.copy(status = DownloadStatus.PAUSED.name))
+                    }
+                }
+            }
+        }
+    }
+
+    fun hasActiveDownloads(): Boolean = activeJobs.values.any { it.isActive }
+
+    private fun updateMetricsAndSummary(downloadId: String, metrics: DownloadMetrics) {
+        _liveMetrics.update { it + (downloadId to metrics) }
+        refreshNotificationSummary(_liveMetrics.value)
+    }
+
+    private fun removeMetricsAndRefresh(downloadId: String) {
+        _liveMetrics.update { it - downloadId }
+        refreshNotificationSummary(_liveMetrics.value)
+    }
+
+    private fun refreshNotificationSummary(metricsMap: Map<String, DownloadMetrics> = _liveMetrics.value) {
+        val activeIds = activeJobs.entries.filter { it.value.isActive }.map { it.key }
+        if (activeIds.isEmpty()) {
+            _activeDownloadSummary.value = null
+            return
+        }
+        val primaryId = activeIds.first()
+        val primaryTitle = activeTitles[primaryId] ?: "Movie download"
+        var totalDownloaded = 0L
+        var totalSize = 0L
+        var totalSpeed = 0L
+        var allHaveKnownSize = true
+        for (id in activeIds) {
+            val m = metricsMap[id]
+            totalDownloaded += m?.downloadedBytes ?: 0L
+            totalSpeed += m?.bytesPerSecond ?: 0L
+            val t = m?.totalBytes ?: 0L
+            if (t > 0L) {
+                totalSize += t
+            } else {
+                allHaveKnownSize = false
+            }
+        }
+        val effectiveTotal = if (allHaveKnownSize && totalSize > 0L) totalSize else {
+            val primaryTotal = metricsMap[primaryId]?.totalBytes ?: 0L
+            if (activeIds.size == 1 && primaryTotal > 0L) primaryTotal else 0L
+        }
+        val progressPercent = if (effectiveTotal > 0L) {
+            ((totalDownloaded.toDouble() / effectiveTotal.toDouble()) * 100.0).toInt().coerceIn(0, 99)
+        } else 0
+        val etaSeconds = if (effectiveTotal > 0L && totalSpeed > 0L) {
+            ((effectiveTotal - totalDownloaded).coerceAtLeast(0L) / totalSpeed)
+        } else -1L
+
+        _activeDownloadSummary.value = DownloadNotificationSummary(
+            activeCount = activeIds.size,
+            title = primaryTitle,
+            downloadedBytes = totalDownloaded,
+            totalBytes = effectiveTotal,
+            bytesPerSecond = totalSpeed,
+            etaSeconds = etaSeconds,
+            progressPercent = progressPercent
+        )
+    }
 
     val allDownloads: Flow<List<DownloadInfo>> = downloadDao.getAllDownloads().map { list ->
         val loadedErrors = HashMap<String, String>()
@@ -294,6 +394,7 @@ class DownloadManager(
         activeJobs[downloadId]?.let { if (it.isActive) return }
 
         clearFailureReason(downloadId)
+        activeTitles[downloadId] = title.ifBlank { "Movie download" }
 
         val effectiveHeaders = if (headers.isNotEmpty()) {
             saveHeaders(downloadId, headers)
@@ -309,8 +410,15 @@ class DownloadManager(
             }
         }
 
-        coroutineScope.launch {
+        // Start the foreground service synchronously on caller so Android doesn't kill the process.
+        DownloadForegroundService.ensureRunning(context)
+
+        val job = coroutineScope.launch(Dispatchers.IO) {
             val existing = downloadDao.getDownloadById(downloadId)
+            val resumeBytes = if (existing?.status == DownloadStatus.PAUSED.name) existing.downloadedBytes else 0L
+            val resumeTotal = if (existing?.status == DownloadStatus.PAUSED.name) existing.totalBytes else 0L
+            val resumeProgress = if (resumeTotal > 0L) (resumeBytes.toFloat() / resumeTotal.toFloat()).coerceIn(0f, 0.99f) else 0f
+
             val initialEntity = DownloadEntity(
                 id = downloadId,
                 mediaId = mediaId,
@@ -319,20 +427,29 @@ class DownloadManager(
                 subTitle = displaySubTitle,
                 posterUrl = posterUrl,
                 streamUrl = cleanUrl,
-                progress = if (existing?.status == DownloadStatus.PAUSED.name) existing.progress else 0f,
+                progress = resumeProgress,
                 status = DownloadStatus.DOWNLOADING.name,
-                totalBytes = if (existing?.status == DownloadStatus.PAUSED.name) existing.totalBytes else 0L,
-                downloadedBytes = if (existing?.status == DownloadStatus.PAUSED.name) existing.downloadedBytes else 0L,
+                totalBytes = resumeTotal,
+                downloadedBytes = resumeBytes,
                 localFilePath = targetFile.absolutePath,
                 timestamp = System.currentTimeMillis()
             )
             downloadDao.insertOrUpdate(initialEntity)
-
-            val job = launch(Dispatchers.IO) {
-                performDownload(downloadId, cleanUrl, targetFile, initialEntity, effectiveHeaders, format)
-            }
-            activeJobs[downloadId] = job
+            updateMetricsAndSummary(
+                downloadId,
+                DownloadMetrics(
+                    bytesPerSecond = 0L,
+                    etaSeconds = -1L,
+                    activeConnections = 1,
+                    downloadedBytes = resumeBytes,
+                    totalBytes = resumeTotal,
+                    progress = resumeProgress
+                )
+            )
+            performDownload(downloadId, cleanUrl, targetFile, initialEntity, effectiveHeaders, format)
         }
+        activeJobs[downloadId] = job
+        refreshNotificationSummary()
     }
 
     private fun isHlsUrl(url: String, format: String): Boolean {
@@ -347,7 +464,7 @@ class DownloadManager(
             val headReq = applyHeaders(Request.Builder().url(url).head(), headers).build()
             client.newCall(headReq).execute().use { resp ->
                 if (resp.isSuccessful) {
-                    val length = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                    val length = resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L } ?: -1L
                     val acceptsRanges = resp.header("Accept-Ranges")
                         ?.contains("bytes", ignoreCase = true) == true
                     val ct = resp.header("Content-Type").orEmpty()
@@ -369,12 +486,11 @@ class DownloadManager(
                 val ct = resp.header("Content-Type").orEmpty()
                 when (resp.code) {
                     206 -> {
-                        val contentRange = resp.header("Content-Range")
-                        val total = contentRange?.substringAfter('/')?.trim()?.toLongOrNull() ?: -1L
+                        val total = parseTotalFromContentRange(resp.header("Content-Range"))
                         Triple(total, total > 0L, ct)
                     }
                     200 -> {
-                        val total = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                        val total = resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L } ?: -1L
                         Triple(total, false, ct)
                     }
                     else -> Triple(-1L, false, ct)
@@ -395,8 +511,8 @@ class DownloadManager(
     ) {
         val tempFile = getTempFile(downloadId)
         val metaFile = getMetaFile(downloadId)
-        val downloadedCounter = AtomicLong(0L)
-        var totalBytes = 0L
+        val downloadedCounter = AtomicLong(baseEntity.downloadedBytes.coerceAtLeast(0L))
+        val totalBytesRef = AtomicLong(baseEntity.totalBytes.coerceAtLeast(0L))
 
         try {
             getDownloadsDir().mkdirs()
@@ -411,7 +527,16 @@ class DownloadManager(
                     tempFile = tempFile,
                     baseEntity = baseEntity.copy(localFilePath = hlsTarget.absolutePath),
                     headers = headers,
-                    threadCount = desiredThreads.coerceAtMost(4)
+                    threadCount = desiredThreads.coerceAtMost(4),
+                    downloadedCounter = downloadedCounter,
+                    totalBytesRef = totalBytesRef
+                )
+                DownloadForegroundService.showResultNotification(
+                    context = context,
+                    idKey = downloadId,
+                    title = baseEntity.title,
+                    completed = true,
+                    detail = "Saved for offline playback"
                 )
                 return
             }
@@ -426,12 +551,23 @@ class DownloadManager(
                     tempFile = tempFile,
                     baseEntity = baseEntity.copy(localFilePath = hlsTarget.absolutePath),
                     headers = headers,
-                    threadCount = desiredThreads.coerceAtMost(4)
+                    threadCount = desiredThreads.coerceAtMost(4),
+                    downloadedCounter = downloadedCounter,
+                    totalBytesRef = totalBytesRef
+                )
+                DownloadForegroundService.showResultNotification(
+                    context = context,
+                    idKey = downloadId,
+                    title = baseEntity.title,
+                    completed = true,
+                    detail = "Saved for offline playback"
                 )
                 return
             }
 
-            totalBytes = probedLength
+            if (probedLength > 0L) {
+                totalBytesRef.set(probedLength)
+            }
             val useParallel = supportsRanges && probedLength >= MIN_PARALLEL_BYTES && desiredThreads > 1
 
             if (useParallel) {
@@ -446,14 +582,20 @@ class DownloadManager(
                         probedLength = probedLength,
                         desiredThreads = desiredThreads.coerceAtMost(4),
                         downloadedCounter = downloadedCounter,
+                        totalBytesRef = totalBytesRef,
                         headers = headers
+                    )
+                    DownloadForegroundService.showResultNotification(
+                        context = context,
+                        idKey = downloadId,
+                        title = baseEntity.title,
+                        completed = true,
+                        detail = "Saved for offline playback"
                     )
                     return
                 } catch (e: CancellationException) {
                     throw e
                 } catch (parallelErr: Exception) {
-                    // Many video CDNs throttle/refuse multi-connection Range requests (429/403/RST_STREAM).
-                    // Automatically reset and fall back to resilient single-stream download!
                     Log.w(TAG, "[$downloadId] Parallel failed (${parallelErr.message}); falling back to single-stream")
                     runCatching { metaFile.delete() }
                     runCatching { tempFile.delete() }
@@ -468,7 +610,7 @@ class DownloadManager(
                 tempFile = tempFile,
                 metaFile = metaFile,
                 baseEntity = baseEntity,
-                initialTotalBytes = totalBytes,
+                totalBytesRef = totalBytesRef,
                 supportsRanges = supportsRanges,
                 downloadedCounter = downloadedCounter,
                 headers = headers
@@ -482,16 +624,27 @@ class DownloadManager(
                     tempFile = tempFile,
                     baseEntity = baseEntity.copy(localFilePath = hlsTarget.absolutePath),
                     headers = headers,
-                    threadCount = desiredThreads.coerceAtMost(4)
+                    threadCount = desiredThreads.coerceAtMost(4),
+                    downloadedCounter = downloadedCounter,
+                    totalBytesRef = totalBytesRef
                 )
             }
+            DownloadForegroundService.showResultNotification(
+                context = context,
+                idKey = downloadId,
+                title = baseEntity.title,
+                completed = true,
+                detail = "Saved for offline playback"
+            )
         } catch (e: CancellationException) {
             val done = downloadedCounter.get()
+            val knownTotal = totalBytesRef.get().coerceAtLeast(0L)
+            val savedProgress = if (knownTotal > 0L) (done.toFloat() / knownTotal.toFloat()).coerceIn(0f, 0.99f) else 0f
             downloadDao.insertOrUpdate(
                 baseEntity.copy(
-                    progress = if (totalBytes > 0L) (done.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f,
+                    progress = savedProgress,
                     downloadedBytes = done,
-                    totalBytes = totalBytes.coerceAtLeast(0L),
+                    totalBytes = knownTotal,
                     status = DownloadStatus.PAUSED.name
                 )
             )
@@ -500,17 +653,27 @@ class DownloadManager(
             val reason = "${e.javaClass.simpleName}: ${e.message ?: "Unknown error"}"
             saveFailureReason(downloadId, reason)
             val done = downloadedCounter.get()
+            val knownTotal = totalBytesRef.get().coerceAtLeast(0L)
+            val savedProgress = if (knownTotal > 0L) (done.toFloat() / knownTotal.toFloat()).coerceIn(0f, 0.99f) else 0f
             downloadDao.insertOrUpdate(
                 baseEntity.copy(
-                    progress = if (totalBytes > 0L) (done.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f,
+                    progress = savedProgress,
                     downloadedBytes = done,
-                    totalBytes = totalBytes.coerceAtLeast(0L),
+                    totalBytes = knownTotal,
                     status = DownloadStatus.FAILED.name
                 )
             )
+            DownloadForegroundService.showResultNotification(
+                context = context,
+                idKey = downloadId,
+                title = baseEntity.title,
+                completed = false,
+                detail = reason
+            )
         } finally {
             activeJobs.remove(downloadId)
-            _liveMetrics.update { it - downloadId }
+            activeTitles.remove(downloadId)
+            removeMetricsAndRefresh(downloadId)
         }
     }
 
@@ -524,8 +687,10 @@ class DownloadManager(
         probedLength: Long,
         desiredThreads: Int,
         downloadedCounter: AtomicLong,
+        totalBytesRef: AtomicLong,
         headers: Map<String, String>
     ) {
+        totalBytesRef.set(probedLength)
         val segments = loadOrCreateSegments(metaFile, url, probedLength, desiredThreads, tempFile)
         val initialDone = segments.sumOf { it.downloaded }
         downloadedCounter.set(initialDone)
@@ -537,7 +702,7 @@ class DownloadManager(
         val reporterJob = coroutineScope.launchReporter(
             downloadId = downloadId,
             baseEntity = baseEntity,
-            totalBytes = probedLength,
+            totalBytesRef = totalBytesRef,
             activeConnections = desiredThreads,
             downloadedCounter = downloadedCounter,
             metaFile = metaFile,
@@ -587,19 +752,19 @@ class DownloadManager(
         tempFile: File,
         metaFile: File,
         baseEntity: DownloadEntity,
-        initialTotalBytes: Long,
+        totalBytesRef: AtomicLong,
         supportsRanges: Boolean,
         downloadedCounter: AtomicLong,
         headers: Map<String, String>
     ): Boolean {
-        var totalBytes = initialTotalBytes
         var lastError: Exception? = null
         var useMinimalHeaders = false
 
         for (attempt in 1..3) {
             currentCoroutineContext().ensureActive()
+            val knownTotal = totalBytesRef.get()
             val existingBytes = if (tempFile.exists()) tempFile.length() else 0L
-            val canResume = supportsRanges && existingBytes > 0L && (totalBytes <= 0L || existingBytes < totalBytes)
+            val canResume = supportsRanges && existingBytes > 0L && (knownTotal <= 0L || existingBytes < knownTotal)
             downloadedCounter.set(if (canResume) existingBytes else 0L)
 
             val reqBuilder = applyHeaders(Request.Builder().url(url), headers, minimal = useMinimalHeaders)
@@ -610,7 +775,7 @@ class DownloadManager(
             val reporterJob = coroutineScope.launchReporter(
                 downloadId = downloadId,
                 baseEntity = baseEntity,
-                totalBytes = totalBytes,
+                totalBytesRef = totalBytesRef,
                 activeConnections = 1,
                 downloadedCounter = downloadedCounter,
                 metaFile = null,
@@ -631,14 +796,36 @@ class DownloadManager(
                     val body = response.body ?: throw IllegalStateException("Empty response body")
 
                     val appending = canResume && code == 206
+                    val headerLen = response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L } ?: -1L
+                    val bodyLen = body.contentLength().takeIf { it > 0L } ?: headerLen
+
                     if (!appending) {
                         downloadedCounter.set(0L)
-                        val len = body.contentLength()
-                        if (len > 0L) totalBytes = len
-                    } else if (totalBytes <= 0L) {
-                        val bodyLen = body.contentLength()
-                        if (bodyLen > 0L) totalBytes = existingBytes + bodyLen
+                        if (bodyLen > 0L) {
+                            totalBytesRef.set(bodyLen)
+                        }
+                    } else {
+                        val rangeTotal = parseTotalFromContentRange(response.header("Content-Range"))
+                        when {
+                            rangeTotal > 0L -> totalBytesRef.set(rangeTotal)
+                            bodyLen > 0L -> totalBytesRef.set(existingBytes + bodyLen)
+                        }
                     }
+
+                    // Publish total size immediately so the UI updates from "Starting…" to live % right away.
+                    val nowTotal = totalBytesRef.get().coerceAtLeast(0L)
+                    val nowDone = downloadedCounter.get()
+                    updateMetricsAndSummary(
+                        downloadId,
+                        DownloadMetrics(
+                            bytesPerSecond = 0L,
+                            etaSeconds = -1L,
+                            activeConnections = 1,
+                            downloadedBytes = nowDone,
+                            totalBytes = nowTotal,
+                            progress = if (nowTotal > 0L) (nowDone.toFloat() / nowTotal.toFloat()).coerceIn(0f, 0.99f) else 0f
+                        )
+                    )
 
                     val inputStream = body.byteStream()
                     val buffer = ByteArray(IO_BUFFER_BYTES)
@@ -670,13 +857,14 @@ class DownloadManager(
                 if (finalBytes <= 0L || !tempFile.exists()) {
                     throw IllegalStateException("Downloaded file is empty")
                 }
+                val finalTotal = totalBytesRef.get().takeIf { it > 0L } ?: finalBytes
                 finalizeFile(tempFile, targetFile, metaFile)
                 clearFailureReason(downloadId)
                 downloadDao.insertOrUpdate(
                     baseEntity.copy(
                         progress = 1.0f,
                         downloadedBytes = finalBytes,
-                        totalBytes = if (totalBytes > 0L) totalBytes else finalBytes,
+                        totalBytes = finalTotal,
                         status = DownloadStatus.COMPLETED.name,
                         localFilePath = targetFile.absolutePath
                     )
@@ -732,16 +920,39 @@ class DownloadManager(
         throw lastErr ?: IllegalStateException("Failed to fetch playlist")
     }
 
-    private fun fetchBytesWithRetry(url: String, headers: Map<String, String>, retries: Int = 3): ByteArray {
+    private fun fetchBytesWithRetry(
+        url: String,
+        headers: Map<String, String>,
+        retries: Int = 3,
+        onBytesRead: ((Long) -> Unit)? = null
+    ): ByteArray {
         var lastErr: Exception? = null
         repeat(retries) { attempt ->
+            var readSoFar = 0L
             try {
-                val req = applyHeaders(Request.Builder().url(url), headers, minimal = attempt == retries - 1 && headers.isNotEmpty()).build()
+                val req = applyHeaders(
+                    Request.Builder().url(url),
+                    headers,
+                    minimal = attempt == retries - 1 && headers.isNotEmpty()
+                ).build()
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-                    return resp.body?.bytes() ?: throw IllegalStateException("Empty segment body")
+                    val body = resp.body ?: throw IllegalStateException("Empty segment body")
+                    val stream = body.byteStream()
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(64 * 1024)
+                    var read: Int
+                    while (stream.read(buf).also { read = it } != -1) {
+                        out.write(buf, 0, read)
+                        val delta = read.toLong()
+                        readSoFar += delta
+                        onBytesRead?.invoke(delta)
+                    }
+                    return out.toByteArray()
                 }
             } catch (e: Exception) {
+                // Roll back partially counted bytes before retrying this segment.
+                if (readSoFar > 0L) onBytesRead?.invoke(-readSoFar)
                 lastErr = e
                 if (attempt < retries - 1) Thread.sleep(300L * (attempt + 1))
             }
@@ -781,10 +992,14 @@ class DownloadManager(
         tempFile: File,
         baseEntity: DownloadEntity,
         headers: Map<String, String>,
-        threadCount: Int
+        threadCount: Int,
+        downloadedCounter: AtomicLong,
+        totalBytesRef: AtomicLong
     ) {
-        val downloadedBytes = AtomicLong(0L)
+        downloadedCounter.set(0L)
+        totalBytesRef.set(0L)
         val completedSegs = AtomicInteger(0)
+        val completedSegBytes = AtomicLong(0L)
 
         var mediaPlaylistUrl = playlistUrl
         var playlistText = fetchText(playlistUrl, headers).trimStart('\uFEFF')
@@ -859,81 +1074,77 @@ class DownloadManager(
 
         val totalSegs = segments.size
         val keyCache = ConcurrentHashMap<String, ByteArray>()
-        val startTime = System.currentTimeMillis()
-        var lastDbFlush = startTime
-        var estimatedTotalBytes = 0L
+        val batchSize = threadCount.coerceIn(1, 4)
 
-        BufferedOutputStream(FileOutputStream(tempFile, false), IO_BUFFER_BYTES).use { out ->
-            if (initMapUrl != null) {
-                val initBytes = fetchBytesWithRetry(initMapUrl, headers)
-                out.write(initBytes)
-                downloadedBytes.addAndGet(initBytes.size.toLong())
-            }
-
-            val batchSize = threadCount.coerceIn(1, 4)
-            var idx = 0
-            while (idx < totalSegs) {
-                currentCoroutineContext().ensureActive()
-                val batch = segments.subList(idx, (idx + batchSize).coerceAtMost(totalSegs))
-                val batchData = coroutineScope {
-                    batch.map { seg ->
-                        async(Dispatchers.IO) {
-                            val raw = fetchBytesWithRetry(seg.url, headers)
-                            if (seg.keyUrl != null) {
-                                val key = keyCache.getOrPut(seg.keyUrl) {
-                                    fetchBytesWithRetry(seg.keyUrl, headers)
-                                }
-                                decryptAes128(raw, key, seg.keyIv ?: sequenceIv(seg.sequence))
-                            } else {
-                                raw
-                            }
-                        }
-                    }.awaitAll()
+        val reporterJob = coroutineScope.launchReporter(
+            downloadId = downloadId,
+            baseEntity = baseEntity,
+            totalBytesRef = totalBytesRef,
+            activeConnections = batchSize,
+            downloadedCounter = downloadedCounter,
+            metaFile = null,
+            url = playlistUrl,
+            segments = null,
+            progressOverride = {
+                val doneCount = completedSegs.get()
+                if (totalSegs > 0 && doneCount > 0) {
+                    (doneCount.toFloat() / totalSegs.toFloat()).coerceIn(0f, 0.99f)
+                } else {
+                    0f
                 }
+            }
+        )
 
-                for (chunk in batchData) {
-                    out.write(chunk)
-                    val doneBytes = downloadedBytes.addAndGet(chunk.size.toLong())
-                    val doneCount = completedSegs.incrementAndGet()
-                    val progress = (doneCount.toFloat() / totalSegs.toFloat()).coerceIn(0f, 1f)
-                    estimatedTotalBytes = if (doneCount > 0) (doneBytes * totalSegs) / doneCount else 0L
-                    val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
-                    val speed = (doneBytes / elapsedSec).toLong()
-                    val eta = if (speed > 0L && estimatedTotalBytes > doneBytes) {
-                        (estimatedTotalBytes - doneBytes) / speed
-                    } else -1L
-
-                    _liveMetrics.update {
-                        it + (downloadId to DownloadMetrics(
-                            bytesPerSecond = speed,
-                            etaSeconds = eta,
-                            activeConnections = batchSize,
-                            downloadedBytes = doneBytes,
-                            totalBytes = estimatedTotalBytes,
-                            progress = progress
-                        ))
+        try {
+            BufferedOutputStream(FileOutputStream(tempFile, false), IO_BUFFER_BYTES).use { out ->
+                if (initMapUrl != null) {
+                    val initBytes = fetchBytesWithRetry(initMapUrl, headers) { delta ->
+                        downloadedCounter.updateAndGet { cur -> (cur + delta).coerceAtLeast(0L) }
                     }
+                    out.write(initBytes)
                 }
 
-                val now = System.currentTimeMillis()
-                if (now - lastDbFlush >= DB_FLUSH_INTERVAL_MS) {
-                    lastDbFlush = now
-                    val progress = (completedSegs.get().toFloat() / totalSegs.toFloat()).coerceIn(0f, 1f)
-                    downloadDao.insertOrUpdate(
-                        baseEntity.copy(
-                            progress = progress,
-                            downloadedBytes = downloadedBytes.get(),
-                            totalBytes = estimatedTotalBytes,
-                            status = DownloadStatus.DOWNLOADING.name
-                        )
-                    )
+                var idx = 0
+                while (idx < totalSegs) {
+                    currentCoroutineContext().ensureActive()
+                    val batch = segments.subList(idx, (idx + batchSize).coerceAtMost(totalSegs))
+                    val batchData = coroutineScope {
+                        batch.map { seg ->
+                            async(Dispatchers.IO) {
+                                val raw = fetchBytesWithRetry(seg.url, headers) { delta ->
+                                    downloadedCounter.updateAndGet { cur -> (cur + delta).coerceAtLeast(0L) }
+                                }
+                                val decrypted = if (seg.keyUrl != null) {
+                                    val key = keyCache.getOrPut(seg.keyUrl) {
+                                        fetchBytesWithRetry(seg.keyUrl, headers)
+                                    }
+                                    decryptAes128(raw, key, seg.keyIv ?: sequenceIv(seg.sequence))
+                                } else {
+                                    raw
+                                }
+                                val doneCount = completedSegs.incrementAndGet()
+                                val segBytesTotal = completedSegBytes.addAndGet(decrypted.size.toLong())
+                                if (doneCount > 0) {
+                                    val estimate = ((segBytesTotal * totalSegs) / doneCount).coerceAtLeast(downloadedCounter.get())
+                                    totalBytesRef.set(estimate)
+                                }
+                                decrypted
+                            }
+                        }.awaitAll()
+                    }
+
+                    for (chunk in batchData) {
+                        out.write(chunk)
+                    }
+                    idx += batchSize
                 }
-                idx += batchSize
+                out.flush()
             }
-            out.flush()
+        } finally {
+            reporterJob.cancel()
         }
 
-        val finalBytes = downloadedBytes.get()
+        val finalBytes = tempFile.length().takeIf { it > 0L } ?: downloadedCounter.get()
         if (finalBytes <= 0L || !tempFile.exists()) {
             throw IllegalStateException("HLS offline file is empty")
         }
@@ -1018,12 +1229,13 @@ class DownloadManager(
     private fun CoroutineScope.launchReporter(
         downloadId: String,
         baseEntity: DownloadEntity,
-        totalBytes: Long,
+        totalBytesRef: AtomicLong,
         activeConnections: Int,
         downloadedCounter: AtomicLong,
         metaFile: File?,
         url: String,
-        segments: List<DownloadSegment>?
+        segments: List<DownloadSegment>?,
+        progressOverride: (() -> Float)? = null
     ): Job = launch(Dispatchers.IO) {
         var lastSampleTime = System.currentTimeMillis()
         var lastSampleBytes = downloadedCounter.get()
@@ -1034,6 +1246,7 @@ class DownloadManager(
             delay(METRICS_INTERVAL_MS)
             val now = System.currentTimeMillis()
             val currentBytes = downloadedCounter.get()
+            val totalBytes = totalBytesRef.get().coerceAtLeast(0L)
             val elapsedMs = (now - lastSampleTime).coerceAtLeast(1L)
             val deltaBytes = (currentBytes - lastSampleBytes).coerceAtLeast(0L)
             val instantSpeed = (deltaBytes * 1000.0) / elapsedMs
@@ -1042,34 +1255,42 @@ class DownloadManager(
             lastSampleTime = now
             lastSampleBytes = currentBytes
 
-            val progress = if (totalBytes > 0L) (currentBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+            val progress = when {
+                progressOverride != null -> {
+                    val ov = progressOverride()
+                    if (ov > 0f) ov else if (totalBytes > 0L) (currentBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f) else 0f
+                }
+                totalBytes > 0L -> (currentBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f)
+                else -> 0f
+            }
             val etaSeconds = if (totalBytes > 0L && smoothedSpeed > 1.0) {
                 ((totalBytes - currentBytes).coerceAtLeast(0L) / smoothedSpeed).toLong()
             } else {
                 -1L
             }
 
-            _liveMetrics.update {
-                it + (downloadId to DownloadMetrics(
+            updateMetricsAndSummary(
+                downloadId,
+                DownloadMetrics(
                     bytesPerSecond = smoothedSpeed.toLong(),
                     etaSeconds = etaSeconds,
                     activeConnections = activeConnections,
                     downloadedBytes = currentBytes,
-                    totalBytes = totalBytes.coerceAtLeast(0L),
+                    totalBytes = totalBytes,
                     progress = progress
-                ))
-            }
+                )
+            )
 
             if (now - lastDbFlush >= DB_FLUSH_INTERVAL_MS) {
                 lastDbFlush = now
-                if (metaFile != null && segments != null) {
+                if (metaFile != null && segments != null && totalBytes > 0L) {
                     saveSegmentsMeta(metaFile, url, totalBytes, segments)
                 }
                 downloadDao.insertOrUpdate(
                     baseEntity.copy(
                         progress = progress,
                         downloadedBytes = currentBytes,
-                        totalBytes = totalBytes.coerceAtLeast(0L),
+                        totalBytes = totalBytes,
                         status = DownloadStatus.DOWNLOADING.name
                     )
                 )
@@ -1146,16 +1367,30 @@ class DownloadManager(
 
     fun pauseDownload(downloadId: String) {
         activeJobs[downloadId]?.cancel()
-        _liveMetrics.update { it - downloadId }
+        activeTitles.remove(downloadId)
+        removeMetricsAndRefresh(downloadId)
         coroutineScope.launch {
             val entity = downloadDao.getDownloadById(downloadId)
-            if (entity != null) {
+            if (entity != null && entity.status != DownloadStatus.COMPLETED.name) {
                 downloadDao.insertOrUpdate(entity.copy(status = DownloadStatus.PAUSED.name))
             }
         }
     }
 
+    fun pauseAllDownloads() {
+        val ids = activeJobs.keys.toList()
+        ids.forEach { pauseDownload(it) }
+    }
+
+    fun cancelAllActiveDownloads() {
+        val ids = activeJobs.keys.toList()
+        ids.forEach { cancelOrDeleteDownload(it) }
+    }
+
     fun resumeDownload(downloadInfo: DownloadInfo) {
+        val inferredFormat = if (downloadInfo.localFilePath?.endsWith(".ts", ignoreCase = true) == true) {
+            "HLS"
+        } else ""
         startDownload(
             mediaId = downloadInfo.mediaId,
             episodeId = downloadInfo.episodeId,
@@ -1163,13 +1398,15 @@ class DownloadManager(
             subTitle = downloadInfo.subTitle,
             posterUrl = downloadInfo.posterUrl,
             streamUrl = downloadInfo.streamUrl,
-            headers = loadHeaders(downloadInfo.id)
+            headers = loadHeaders(downloadInfo.id),
+            format = inferredFormat
         )
     }
 
     fun cancelOrDeleteDownload(downloadId: String) {
         activeJobs[downloadId]?.cancel()
-        _liveMetrics.update { it - downloadId }
+        activeTitles.remove(downloadId)
+        removeMetricsAndRefresh(downloadId)
         clearFailureReason(downloadId)
         coroutineScope.launch {
             val entity = downloadDao.getDownloadById(downloadId)

@@ -675,8 +675,17 @@ fun DetailsScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             if (primaryDl?.status == DownloadStatus.DOWNLOADING) {
+                                val metric = downloadMetrics[primaryDl.id]
+                                val dlBytes = metric?.downloadedBytes ?: primaryDl.downloadedBytes
+                                val dlTotal = metric?.totalBytes?.takeIf { it > 0L } ?: primaryDl.totalBytes
+                                val dlLabel = when {
+                                    dlTotal > 0L -> "$primaryProgress%"
+                                    dlBytes >= 1024L * 1024L -> "${dlBytes / (1024L * 1024L)} MB"
+                                    dlBytes > 0L -> "${dlBytes / 1024L} KB"
+                                    else -> "…"
+                                }
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("$primaryProgress%", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(dlLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             } else if (primaryDl?.status == DownloadStatus.COMPLETED) {
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Offline", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)

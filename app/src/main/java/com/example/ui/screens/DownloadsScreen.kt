@@ -433,15 +433,26 @@ fun ActiveDownloadCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            LinearProgressIndicator(
-                progress = { progress.coerceIn(0f, 1f) },
-                color = if (item.status == DownloadStatus.PAUSED) StreamXTextMuted else IosBlue,
-                trackColor = StreamXSurfaceVariant,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(5.dp)
-                    .clip(RoundedCornerShape(2.5.dp))
-            )
+            if (item.status == DownloadStatus.DOWNLOADING && totalBytes <= 0L) {
+                LinearProgressIndicator(
+                    color = IosBlue,
+                    trackColor = StreamXSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(2.5.dp))
+                )
+            } else {
+                LinearProgressIndicator(
+                    progress = { progress.coerceIn(0f, 1f) },
+                    color = if (item.status == DownloadStatus.PAUSED) StreamXTextMuted else IosBlue,
+                    trackColor = StreamXSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(2.5.dp))
+                )
+            }
 
             Spacer(modifier = Modifier.height(7.dp))
 
@@ -450,11 +461,17 @@ fun ActiveDownloadCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 val statusLabel = buildString {
-                    append("${(progress * 100).toInt()}%")
+                    if (totalBytes > 0L) {
+                        append("${(progress * 100).toInt()}%")
+                    } else if (item.status == DownloadStatus.DOWNLOADING) {
+                        append(if (downloadedBytes > 0L) "Downloading" else "Starting…")
+                    } else {
+                        append(item.status.name.lowercase().replaceFirstChar { it.titlecase() })
+                    }
                     if (item.status == DownloadStatus.DOWNLOADING && speed > 0L) {
                         append(" · ${formatSpeed(speed)}")
-                        if (etaSeconds > 0L) append(" · ${formatEta(etaSeconds)}")
-                    } else {
+                        if (totalBytes > 0L && etaSeconds > 0L) append(" · ${formatEta(etaSeconds)}")
+                    } else if (totalBytes > 0L) {
                         append(" · ${item.status.name.lowercase().replaceFirstChar { it.titlecase() }}")
                     }
                 }
@@ -468,8 +485,15 @@ fun ActiveDownloadCard(
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium
                 )
+                val bytesLabel = if (totalBytes > 0L) {
+                    "${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)}"
+                } else if (downloadedBytes > 0L) {
+                    formatBytes(downloadedBytes)
+                } else {
+                    "Connecting…"
+                }
                 Text(
-                    text = "${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)}",
+                    text = bytesLabel,
                     color = StreamXTextMuted,
                     fontSize = 11.5.sp
                 )

@@ -49,34 +49,35 @@ jobs:
       - name: Build Debug APK
         run: |
           gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.java.home="$JAVA_HOME"
-          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v4.3.1-DownloadFix.apk
-          ls -lh StreamX-v4.3.1-DownloadFix.apk
+          cp app/build/outputs/apk/debug/app-debug.apk StreamX-v4.4.0-BackgroundDownloads.apk
+          ls -lh StreamX-v4.4.0-BackgroundDownloads.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v4.3.1-DownloadFix-apk
-          path: StreamX-v4.3.1-DownloadFix.apk
+          name: StreamX-v4.4.0-BackgroundDownloads-apk
+          path: StreamX-v4.4.0-BackgroundDownloads.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v4.3.1-download-fix"
-          SIZE=$(du -h StreamX-v4.3.1-DownloadFix.apk | cut -f1)
+          TAG="v4.4.0-background-downloads"
+          SIZE=$(du -h StreamX-v4.4.0-BackgroundDownloads.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v4.3.1-DownloadFix.apk --clobber
+            gh release upload "$TAG" StreamX-v4.4.0-BackgroundDownloads.apk --clobber
           else
-            gh release create "$TAG" StreamX-v4.3.1-DownloadFix.apk \
+            gh release create "$TAG" StreamX-v4.4.0-BackgroundDownloads.apk \
               --target "${{ github.sha }}" \
               --prerelease \
-              --title "StreamX v4.3.1 — Download Fix (ENAMETOOLONG, HTTP/1.1 & Auto-Fallback)" \
-              --notes "### Fixed in v4.3.1
-          - **Fixed \`ENAMETOOLONG\` (File name too long) download crash:** CloudStream \`.cs3\` movie/episode IDs are often full URLs (200–400 chars), causing Android's 255-byte filename limit to fail downloads instantly. Download files now use a fixed 19-char SHA-256 ID (\`dl_<16-hex>\`).
-          - **Switched \`downloadClient\` to HTTP/1.1** with 20s/90s timeouts to stop CDN \`HTTP/2 RST_STREAM\` drops.
-          - **Automatic resilient fallback:** Parallel Range segments now retry 3x and automatically fall back to single-stream download (3x retry + header fallback) if any host throttles or rejects parallel connections.
-          - **Header sanitization & exact error readout:** Safely sanitizes custom headers and displays the exact failure reason right on any **Failed** download card in **Downloads**.
-          - Includes all v4.3.0 features (LibVLC fix, manual repo extension picker, HLS \`.m3u8\` offline downloader, offline-only playback).
+              --title "StreamX v4.4.0 — Background Downloads & Live Progress Fix" \
+              --notes "### Fixed in v4.4.0
+          - **Downloads keep running when exiting the app (or swiping from Recents):** Added \`DownloadForegroundService\` (\`dataSync\`, \`stopWithTask=\"false\"\`, \`WakeLock\`, \`WifiLock\`) with a live progress notification and **Pause / Cancel** actions.
+          - **Fixed stuck 0% download percentage:** Shared a live \`AtomicLong\` \`totalBytesRef\` across all download paths and \`launchReporter\` (previously captured \`0L\` by value before the HTTP response returned), parsed \`Content-Range\` / \`Content-Length\` accurately, and preserved progress on Pause/Cancel.
+          - **Real-time HLS (\`.m3u8\`) progress:** Segments now stream bytes directly into live speed/MB counters instead of waiting for entire 4-segment batches to finish.
+          - **Unknown-size UX:** Shows an animated moving progress bar and live downloaded MB/speed when a server uses chunked encoding without \`Content-Length\`.
+          - **Notification permission & recovery:** Requests \`POST_NOTIFICATIONS\` on Android 13+, posts a completion/failure notification, and recovers interrupted downloads to \`Paused\` on restart.
+          - Includes all v4.3.1 fixes (\`ENAMETOOLONG\` SHA-256 IDs, HTTP/1.1, auto-fallback, LibVLC, manual repo picker, offline playback).
           - APK Size: \`$SIZE\`"
           fi

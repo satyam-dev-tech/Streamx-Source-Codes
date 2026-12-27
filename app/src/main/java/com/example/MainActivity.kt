@@ -132,6 +132,17 @@ class MainActivity : ComponentActivity() {
         // Unlock ProMotion-style 120 Hz safely after window decor is ready.
         DisplayRefreshRate.applyPreferredRefreshRate(this, enableHighRefresh = true)
 
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            runCatching {
+                val perm = android.Manifest.permission.POST_NOTIFICATIONS
+                if (androidx.core.content.ContextCompat.checkSelfPermission(this, perm) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) {
+                    requestPermissions(arrayOf(perm), 1001)
+                }
+            }
+        }
+
         try {
             setContent {
                 val highRefresh by StreamXApp.instance.preferences.highRefreshRate
