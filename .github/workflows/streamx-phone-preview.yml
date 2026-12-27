@@ -1,0 +1,27 @@
+name: StreamX phone preview
+on:
+  push:
+    branches: [streamx-home-refresh]
+    paths: ['.github/workflows/streamx-phone-preview.yml']
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: bash gradlew :app:assembleStableDebug --no-daemon --max-workers=2
+      - name: Verify and share preview
+        run: |
+          set -euo pipefail
+          cp app/build/outputs/apk/stable/debug/app-stable-debug.apk StreamX-Home.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify StreamX-Home.apk
+          sha256sum StreamX-Home.apk
+          curl --fail --silent --show-error --max-time 300 -F file=@StreamX-Home.apk https://tmpfiles.org/api/v1/upload | jq -er '.data.url' | tee -a "$GITHUB_STEP_SUMMARY"
