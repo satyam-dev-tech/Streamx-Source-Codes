@@ -479,6 +479,21 @@ class HomeParentItemAdapterPreview(
             }
         }
 
+        private val autoScrollHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        private val autoScrollIntervalMs = 5_500L
+        private val autoScrollRunnable = object : Runnable {
+            override fun run() {
+                val count = previewAdapter.itemCount
+                if (count > 1 && previewViewpager.isAttachedToWindow &&
+                    previewViewpager.scrollState == ViewPager2.SCROLL_STATE_IDLE
+                ) {
+                    val next = (previewViewpager.currentItem + 1) % count
+                    previewViewpager.setCurrentItem(next, true)
+                }
+                autoScrollHandler.postDelayed(this, autoScrollIntervalMs)
+            }
+        }
+
         private val previewCallback: ViewPager2.OnPageChangeCallback =
             object : ViewPager2.OnPageChangeCallback() {
                 override fun onPageSelected(position: Int) {
@@ -489,11 +504,27 @@ class HomeParentItemAdapterPreview(
                         }
                     }
                     val item = previewAdapter.getItemOrNull(position) ?: return
+                    val colorUrl = item.posterUrl ?: item.backgroundPosterUrl
+                    HomeAmbientLighting.updateForPoster(
+                        previewViewpager.context,
+                        colorUrl,
+                        item.posterHeaders
+                    )
                     onSelect(item, position)
+                }
+
+                override fun onPageScrollStateChanged(state: Int) {
+                    if (isLayout(PHONE)) {
+                        autoScrollHandler.removeCallbacks(autoScrollRunnable)
+                        if (state == ViewPager2.SCROLL_STATE_IDLE) {
+                            autoScrollHandler.postDelayed(autoScrollRunnable, autoScrollIntervalMs)
+                        }
+                    }
                 }
             }
 
         fun onViewDetachedFromWindow() {
+            autoScrollHandler.removeCallbacks(autoScrollRunnable)
             previewViewpager.unregisterOnPageChangeCallback(previewCallback)
         }
 
@@ -786,6 +817,10 @@ class HomeParentItemAdapterPreview(
 
         fun onViewAttachedToWindow() {
             previewViewpager.registerOnPageChangeCallback(previewCallback)
+            if (isLayout(PHONE)) {
+                autoScrollHandler.removeCallbacks(autoScrollRunnable)
+                autoScrollHandler.postDelayed(autoScrollRunnable, autoScrollIntervalMs)
+            }
 
             previewViewpager.apply {
                 observe(viewModel.preview) {

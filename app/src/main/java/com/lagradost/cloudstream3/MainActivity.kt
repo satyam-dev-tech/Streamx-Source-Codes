@@ -563,7 +563,29 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
 
         binding?.apply {
             navRailView.isVisible = isNavVisible && isLandscape()
-            navView.isVisible = isNavVisible && !isLandscape()
+            // Replaced on phone portrait by the floating Liquid Glass navigation pill.
+            navView.isVisible = false
+            liquidNavVisible.value = isNavVisible && !isLandscape()
+            when (destination.id) {
+                R.id.navigation_home -> liquidNavSelectedId.intValue = R.id.navigation_home
+                R.id.navigation_search -> liquidNavSelectedId.intValue = R.id.navigation_search
+                R.id.navigation_library -> liquidNavSelectedId.intValue = R.id.navigation_library
+                R.id.navigation_downloads,
+                R.id.navigation_download_child,
+                R.id.navigation_download_queue -> liquidNavSelectedId.intValue = R.id.navigation_downloads
+                R.id.navigation_settings,
+                R.id.navigation_subtitles,
+                R.id.navigation_chrome_subtitles,
+                R.id.navigation_settings_player,
+                R.id.navigation_settings_updates,
+                R.id.navigation_settings_ui,
+                R.id.navigation_settings_account,
+                R.id.navigation_settings_providers,
+                R.id.navigation_settings_general,
+                R.id.navigation_settings_extensions,
+                R.id.navigation_settings_plugins,
+                R.id.navigation_test_providers -> liquidNavSelectedId.intValue = R.id.navigation_settings
+            }
             navHostFragment.apply {
                 val marginPx = resources.getDimensionPixelSize(R.dimen.nav_rail_view_width)
                 layoutParams =
@@ -608,6 +630,9 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             }
         }
     }
+
+    private val liquidNavVisible = androidx.compose.runtime.mutableStateOf(true)
+    private val liquidNavSelectedId = androidx.compose.runtime.mutableIntStateOf(R.id.navigation_home)
 
     //private var mCastSession: CastSession? = null
     var mSessionManager: SessionManager? = null
@@ -1304,6 +1329,22 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                 padRight = false,
                 padTop = false
             )
+
+            liquidGlassNavCompose.setContent {
+                com.lagradost.cloudstream3.ui.LiquidGlassBottomNavBar(
+                    visible = liquidNavVisible.value,
+                    selectedDestinationId = liquidNavSelectedId.intValue,
+                    onSelectDestination = { targetId ->
+                        val navHost = supportFragmentManager.findFragmentById(R.id.nav_host_fragment)
+                            as? androidx.navigation.fragment.NavHostFragment
+                        val nc = navHost?.navController ?: return@LiquidGlassBottomNavBar
+                        if (nc.currentDestination?.id == targetId) return@LiquidGlassBottomNavBar
+                        val menuItem = navView.menu.findItem(targetId) ?: return@LiquidGlassBottomNavBar
+                        liquidNavSelectedId.intValue = targetId
+                        onNavDestinationSelected(menuItem, nc)
+                    }
+                )
+            }
 
             composeView.apply {
                 setContent {

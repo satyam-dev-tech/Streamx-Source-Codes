@@ -614,6 +614,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
     }
 
     override fun onDestroyView() {
+        HomeAmbientLighting.clearGlowView(binding?.homeAmbientGlow)
         (activity as? ComponentActivity)?.detachBackPressedCallback("HomeFragment_BackPress")
         bottomSheetDialog?.ownHide()
         super.onDestroyView()
@@ -695,6 +696,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
             val homeMasterAdapter = HomeParentItemAdapterPreview(
                 homeViewModel, accountViewModel
             )
+            HomeAmbientLighting.attachGlowView(homeAmbientGlow)
             homeMasterRecycler.setRecycledViewPool(ParentItemAdapter.sharedPool)
             homeMasterRecycler.adapter = homeMasterAdapter
 

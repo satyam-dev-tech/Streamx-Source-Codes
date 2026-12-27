@@ -39,6 +39,7 @@ class HomeScrollAdapter(
         when (val binding = holder.view) {
             is HomeScrollViewBinding -> {
                 clearImage(binding.homeScrollPreview)
+                clearImage(binding.homeScrollPoster)
             }
 
             is HomeScrollViewTvBinding -> {
@@ -54,11 +55,16 @@ class HomeScrollAdapter(
     ) {
         val binding = holder.view
 
-        val posterUrl = item.backgroundPosterUrl ?: item.posterUrl
+        val backdropUrl = item.backgroundPosterUrl ?: item.posterUrl
+        val cardPosterUrl = item.posterUrl ?: item.backgroundPosterUrl
 
         when (binding) {
             is HomeScrollViewBinding -> {
-                binding.homeScrollPreview.loadImage(posterUrl, item.posterHeaders)
+                binding.homeScrollPreview.loadImage(backdropUrl, item.posterHeaders)
+                binding.homeScrollPoster.loadImage(cardPosterUrl, item.posterHeaders)
+                binding.homeScrollPosterCard.setOnClickListener { view ->
+                    callback.invoke(view ?: return@setOnClickListener, position, item)
+                }
                 binding.homeScrollPreviewTags.apply {
                     text = item.tags?.joinToString(" • ") ?: ""
                     isGone = item.tags.isNullOrEmpty()

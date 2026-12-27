@@ -187,12 +187,20 @@
             android:textColor="?attr/textColor" />
     </LinearLayout>
 
+    <View
+        android:id="@+id/home_ambient_glow"
+        android:layout_width="match_parent"
+        android:layout_height="680dp"
+        android:importantForAccessibility="no" />
+
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/home_master_recycler"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:clipToPadding="false"
         android:descendantFocusability="afterDescendants"
         android:nextFocusLeft="@id/nav_rail_view"
+        android:paddingBottom="108dp"
         app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager"
         tools:listitem="@layout/homepage_parent"
         tools:visibility="gone" />
