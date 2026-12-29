@@ -127,6 +127,7 @@ open class ParentItemAdapter(
             )
             homeChildMoreInfo.text = info.name
 
+            homeChildRecyclerview.clearOnScrollListeners()
             homeChildRecyclerview.addOnScrollListener(object :
                 RecyclerView.OnScrollListener() {
                 var expandCount = 0

@@ -75,6 +75,7 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
         if (total > 0L) {
             val pct = ((downloaded.toDouble() / total.toDouble()) * 100.0).toInt().coerceIn(0, 100)
             activity?.runOnUiThread {
+                if (!isAdded) return@runOnUiThread
                 binding?.apply {
                     downloadQueueProgress.isIndeterminate = false
                     downloadQueueProgress.isVisible = true

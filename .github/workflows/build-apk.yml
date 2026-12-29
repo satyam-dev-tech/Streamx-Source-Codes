@@ -49,33 +49,36 @@ jobs:
           ./gradlew :app:assembleStableRelease --stacktrace
           APK=$(find app/build/outputs/apk/stable/release -name "*.apk" | head -n 1)
           test -n "$APK"
-          cp "$APK" StreamX-v7.5.0-XPrism.apk
-          ls -lh StreamX-v7.5.0-XPrism.apk
+          cp "$APK" StreamX-v7.6.0-Release.apk
+          ls -lh StreamX-v7.6.0-Release.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v7.5.0-XPrism-apk
-          path: StreamX-v7.5.0-XPrism.apk
+          name: StreamX-v7.6.0-Release-apk
+          path: StreamX-v7.6.0-Release.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v7.5.0-xprism-inapp-downloads"
-          SIZE=$(du -h StreamX-v7.5.0-XPrism.apk | cut -f1)
+          TAG="v7.6.0-release"
+          SIZE=$(du -h StreamX-v7.6.0-Release.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v7.5.0-XPrism.apk --clobber
+            gh release upload "$TAG" StreamX-v7.6.0-Release.apk --clobber
           else
-            gh release create "$TAG" StreamX-v7.5.0-XPrism.apk \
+            gh release create "$TAG" StreamX-v7.6.0-Release.apk \
               --target "${{ github.sha }}" \
-              --prerelease \
-              --title "StreamX v7.5.0 — New Aperture-X Logo, Opening Animation & In-App Downloads" \
-              --notes "### Completely New Logo & Opening Animation + Private In-App Downloads + Translucent Nav Bar
-          - **Brand-New Original Aperture-X Logo:** Replaced the old \`S▸\` logo with an original interlocking **white + cyan/indigo prism \`X\`** emblem on a deep obsidian dual-aurora canvas (adaptive icons, Android 13+ monochrome, legacy PNGs, and top-left Home badge).
-          - **Brand-New Opening Animation:** Dual diagonal light blades sweep inward and lock into the glowing Aperture-X emblem with cyan-indigo aura bloom and spaced **STREAMX** wordmark reveal (plays once per cold start, non-blocking).
-          - **100% In-App Private Downloads + Live Progress Bar:** Downloads now save strictly inside app-private storage (\`filesDir/streamx_downloads\`) — **never** prompting for a folder and **never** appearing in public Downloads/Gallery folders. Tapping **Download** opens the in-app stream/quality picker, displays a **live floating progress bar + percentage** above the nav bar in the **Downloads** tab (plus queue & Details circular progress), and plays completed downloads **offline strictly inside StreamX**.
-          - **Balanced Translucent Nav Bar:** Tuned to sleek ~54% smoked translucent frosted glass so poster colors softly glow through while icons stay crisp at 120 Hz.
+              --latest \
+              --title "StreamX v7.6.0 — Production Release (Optimized & Polished)" \
+              --notes "### StreamX v7.6.0 — Full Release Polish & Optimization
+          - **Zero-Allocation 120 Hz Ambient Lighting:** Reuses a single \`GradientDrawable\` and \`IntArray\` during poster color crossfades and cancels stale in-flight image requests (\`HomeAmbientLighting\`).
+          - **Zero-Coroutine Nav Bar Drag:** Dragging the translucent Liquid Glass bottom bar now tracks position directly via \`graphicsLayer\` with zero coroutine spawning per touch sample.
+          - **Hero Poster Memory & Performance:** Added bounded Coil decode sizing (\`420x620\`) and hoisted shared glass brushes/shapes out of recomposition (\`StreamXHomeHero\`).
+          - **Fixed Duplicate Scroll Listeners & Unbounded Set:** Cleared duplicate \`OnScrollListener\` registrations on Home row rebinds (\`HomeParentItemAdapter\`) and bounded \`prewarmedUrls\` to 80 entries (\`HomeViewModel\`).
+          - **Cached Splash Glow & Detached Download Guard:** Cached splash radial brushes (\`drawWithCache\`) and added detached-fragment safety on live download progress updates.
+          - **Bottom Scroll Clearance Polish:** Increased bottom padding on Home (\`128dp\`) and Downloads (\`176dp\`) so every row clears the floating progress bar and translucent nav bar cleanly.
+          - **Everything Included:** Original Aperture-X logo & convergence opening animation, Clear All in Continue Watching, private in-app downloads with stream picker & live progress bar, offline playback, instant Home/Details loading, safe system bar insets, and 100% official CloudStream 3 core.
           - APK Size: \`$SIZE\`"
           fi

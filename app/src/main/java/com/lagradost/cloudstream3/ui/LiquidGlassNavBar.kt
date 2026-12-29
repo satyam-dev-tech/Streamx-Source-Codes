@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -112,19 +111,23 @@ fun LiquidGlassBottomNavBar(
         val currentOnSelect by rememberUpdatedState(onSelectDestination)
 
         val indicatorAnim = remember { Animatable(selectedIndex.toFloat()) }
+        val dragPos = remember { mutableFloatStateOf(selectedIndex.toFloat()) }
         val barScaleAnim = remember { Animatable(1f) }
         var stretchAmount by remember { mutableFloatStateOf(0f) }
         var isDragging by remember { mutableStateOf(false) }
+        var useDirectDrag by remember { mutableStateOf(false) }
         var snapJob by remember { mutableStateOf<Job?>(null) }
 
         // Keep glass lens synchronized when destination changes externally (e.g. back button or top bar).
         LaunchedEffect(selectedIndex) {
             if (!isDragging) {
                 snapJob?.cancel()
+                useDirectDrag = false
                 val start = indicatorAnim.value
                 val target = selectedIndex.toFloat()
                 if (abs(target - start) < 0.002f) {
                     indicatorAnim.snapTo(target)
+                    dragPos.floatValue = target
                     stretchAmount = 0f
                     return@LaunchedEffect
                 }
@@ -135,13 +138,14 @@ fun LiquidGlassBottomNavBar(
                         stiffness = 540f
                     )
                 ) {
+                    dragPos.floatValue = value
                     stretchAmount = (abs(velocity) * 0.022f).coerceIn(0f, 0.14f)
                 }
                 stretchAmount = 0f
             }
         }
 
-        val pillShape = RoundedCornerShape(percent = 50)
+        val pillShape = remember { RoundedCornerShape(percent = 50) }
         val outerFill = remember {
             Brush.verticalGradient(
                 0.0f to Color(0x2CFFFFFF),
@@ -221,6 +225,7 @@ fun LiquidGlassBottomNavBar(
 
                             snapJob?.cancel()
                             isDragging = true
+                            useDirectDrag = false
 
                             scope.launch {
                                 barScaleAnim.animateTo(
@@ -236,6 +241,7 @@ fun LiquidGlassBottomNavBar(
                             // Smoothly glide lens to finger-down slot immediately.
                             val startPos = ((down.position.x - slotPx * 0.5f) / slotPx)
                                 .coerceIn(0f, (count - 1).toFloat())
+                            dragPos.floatValue = startPos
                             snapJob = scope.launch {
                                 indicatorAnim.animateTo(
                                     targetValue = downIdx.toFloat(),
@@ -257,10 +263,14 @@ fun LiquidGlassBottomNavBar(
 
                                 if (movedPx > 8f) {
                                     // Cancel initial tap snap once user clearly starts dragging.
-                                    snapJob?.cancel()
+                                    if (!useDirectDrag) {
+                                        snapJob?.cancel()
+                                        useDirectDrag = true
+                                    }
                                     currentFrac = ((change.position.x - slotPx * 0.5f) / slotPx)
                                         .coerceIn(0f, (count - 1).toFloat())
-                                    scope.launch { indicatorAnim.snapTo(currentFrac) }
+                                    // Direct float update read in graphicsLayer — ZERO coroutine allocations per frame!
+                                    dragPos.floatValue = currentFrac
                                     stretchAmount = (0.06f + dx * 0.008f).coerceIn(0.06f, 0.14f)
 
                                     val hoveredIdx = currentFrac.roundToInt().coerceIn(0, count - 1)
@@ -278,7 +288,9 @@ fun LiquidGlassBottomNavBar(
                                 downIdx
                             }
 
+                            val releaseStart = if (useDirectDrag) currentFrac else indicatorAnim.value
                             isDragging = false
+                            useDirectDrag = false
                             scope.launch {
                                 barScaleAnim.animateTo(
                                     1f,
@@ -286,13 +298,16 @@ fun LiquidGlassBottomNavBar(
                                 )
                             }
                             snapJob = scope.launch {
+                                indicatorAnim.snapTo(releaseStart)
                                 indicatorAnim.animateTo(
                                     targetValue = finalIdx.toFloat(),
                                     animationSpec = spring(
                                         dampingRatio = 0.82f,
                                         stiffness = 540f
                                     )
-                                )
+                                ) {
+                                    dragPos.floatValue = value
+                                }
                                 stretchAmount = 0f
                             }
 
@@ -326,7 +341,8 @@ fun LiquidGlassBottomNavBar(
                         .width(slotW)
                         .fillMaxHeight()
                         .graphicsLayer {
-                            translationX = insetPx + (indicatorAnim.value * slotWPx)
+                            val activePos = if (useDirectDrag) dragPos.floatValue else indicatorAnim.value
+                            translationX = insetPx + (activePos * slotWPx)
                             transformOrigin = TransformOrigin(0.5f, 0.5f)
                             scaleX = 1f + stretchAmount
                             scaleY = 1f - (stretchAmount * 0.16f)
@@ -351,7 +367,8 @@ fun LiquidGlassBottomNavBar(
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .graphicsLayer {
-                                    val dist = abs(indicatorAnim.value - idx.toFloat()).coerceIn(0f, 1f)
+                                    val activePos = if (useDirectDrag) dragPos.floatValue else indicatorAnim.value
+                                    val dist = abs(activePos - idx.toFloat()).coerceIn(0f, 1f)
                                     val focus = 1f - dist
                                     val s = 0.96f + (0.09f * focus)
                                     scaleX = s

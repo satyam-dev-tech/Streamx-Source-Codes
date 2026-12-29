@@ -224,7 +224,11 @@ class HomeViewModel : ViewModel() {
     private val prewarmedUrls: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     fun prewarmItem(item: SearchResponse) {
         val url = item.url
-        if (url.isBlank() || !prewarmedUrls.add(url)) return
+        if (url.isBlank()) return
+        if (prewarmedUrls.size >= APIRepository.CACHE_SIZE) {
+            prewarmedUrls.clear()
+        }
+        if (!prewarmedUrls.add(url)) return
         ioSafe {
             runCatching { repo?.load(url) }
         }

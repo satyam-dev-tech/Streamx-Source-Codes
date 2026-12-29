@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -90,9 +89,32 @@ private fun TvType?.displayLabel(): String = when (this) {
     else -> "Featured"
 }
 
+private val GlassCircleBg = Color(0x550C1220)
+private val GlassSoftBg = Color(0x360C1220)
+private val GlassVerticalSheen = Brush.verticalGradient(
+    listOf(Color(0x2EFFFFFF), Color(0x10FFFFFF), Color(0x1EFFFFFF))
+)
+private val GlassSegSheen = Brush.verticalGradient(
+    listOf(Color(0x28FFFFFF), Color(0x0EFFFFFF), Color(0x1AFFFFFF))
+)
+private val GlassCircleRim = Brush.linearGradient(
+    listOf(Color(0xCCFFFFFF), Color(0x30FFFFFF), Color(0x99FFFFFF))
+)
+private val GlassSegRim = Brush.horizontalGradient(
+    0.0f to Color(0xCCFFFFFF),
+    0.20f to Color(0x48FFFFFF),
+    0.50f to Color(0x28FFFFFF),
+    0.80f to Color(0x48FFFFFF),
+    1.0f to Color(0xCCFFFFFF)
+)
+private val SegPillShape = RoundedCornerShape(percent = 50)
+private val PosterCardShape = RoundedCornerShape(22.dp)
+private val PosterCardBg = Color(0xFF161618)
+private val PosterCardBorder = Color(0x28FFFFFF)
+
 /**
- * Pixel-accurate StreamX Home header matching the user's reference design:
- * - Top bar: S▸ circular logo + StreamX wordmark + Search / Downloads / Extensions glass buttons
+ * StreamX Home header:
+ * - Top bar: Aperture-X circular logo + StreamX wordmark + Search / Downloads / Extensions glass buttons
  * - Segmented glass category switcher: For You | Movies | TV Shows | Anime
  * - 3-card peeking horizontal poster carousel with auto-rotation & dynamic ambient glow
  * - Centered Title, Type subtitle, solid white Play pill, circular glass Bookmark button, and dot indicator
@@ -136,7 +158,7 @@ fun StreamXHomeHero(
             .padding(top = statusBarTopPadding + 8.dp, bottom = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // 1. Top Header Bar (S▸ StreamX   [Search] [Downloads] [Extensions])
+        // 1. Top Header Bar (Aperture-X StreamX   [Search] [Downloads] [Extensions])
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -148,19 +170,9 @@ fun StreamXHomeHero(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(Color(0x550C1220))
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color(0x2EFFFFFF), Color(0x10FFFFFF), Color(0x1EFFFFFF))
-                        )
-                    )
-                    .border(
-                        width = 0.95.dp,
-                        brush = Brush.linearGradient(
-                            listOf(Color(0xCCFFFFFF), Color(0x30FFFFFF), Color(0x99FFFFFF))
-                        ),
-                        shape = CircleShape
-                    ),
+                    .background(GlassCircleBg)
+                    .background(GlassVerticalSheen)
+                    .border(width = 0.95.dp, brush = GlassCircleRim, shape = CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -205,30 +217,15 @@ fun StreamXHomeHero(
         Spacer(modifier = Modifier.height(10.dp))
 
         // 2. Crystal-Clear Liquid Glass Segmented Switcher (For You | Movies | TV Shows | Anime)
-        val segShape = RoundedCornerShape(percent = 50)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .height(42.dp)
-                .clip(segShape)
-                .background(Color(0x360C1220))
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0x28FFFFFF), Color(0x0EFFFFFF), Color(0x1AFFFFFF))
-                    )
-                )
-                .border(
-                    width = 0.9.dp,
-                    brush = Brush.horizontalGradient(
-                        0.0f to Color(0xCCFFFFFF),
-                        0.20f to Color(0x48FFFFFF),
-                        0.50f to Color(0x28FFFFFF),
-                        0.80f to Color(0x48FFFFFF),
-                        1.0f to Color(0xCCFFFFFF)
-                    ),
-                    shape = segShape
-                )
+                .clip(SegPillShape)
+                .background(GlassSoftBg)
+                .background(GlassSegSheen)
+                .border(width = 0.9.dp, brush = GlassSegRim, shape = SegPillShape)
                 .padding(3.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -244,9 +241,9 @@ fun StreamXHomeHero(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clip(segShape)
+                        .clip(SegPillShape)
                         .background(pillColor)
-                        .border(0.75.dp, Color.White.copy(alpha = borderAlpha), segShape)
+                        .border(0.75.dp, Color.White.copy(alpha = borderAlpha), SegPillShape)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -342,14 +339,15 @@ fun StreamXHomeHero(
                         scaleY = scale
                         this.alpha = alpha
                     }
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Color(0xFF161618))
-                    .border(0.85.dp, Color(0x28FFFFFF), RoundedCornerShape(22.dp))
+                    .clip(PosterCardShape)
+                    .background(PosterCardBg)
+                    .border(0.85.dp, PosterCardBorder, PosterCardShape)
                     .clickable { onPosterClick(item) }
             ) {
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(item.posterUrl)
+                        .size(420, 620)
                         .httpHeaders(headers)
                         .crossfade(220)
                         .build(),
@@ -400,7 +398,7 @@ fun StreamXHomeHero(
             Row(
                 modifier = Modifier
                     .height(46.dp)
-                    .clip(RoundedCornerShape(23.dp))
+                    .clip(SegPillShape)
                     .background(Color.White)
                     .clickable { onPlayClick(currentItem) }
                     .padding(horizontal = 28.dp),
@@ -426,19 +424,9 @@ fun StreamXHomeHero(
                 modifier = Modifier
                     .size(46.dp)
                     .clip(CircleShape)
-                    .background(Color(0x360C1220))
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color(0x2EFFFFFF), Color(0x10FFFFFF), Color(0x1EFFFFFF))
-                        )
-                    )
-                    .border(
-                        width = 0.95.dp,
-                        brush = Brush.linearGradient(
-                            listOf(Color(0xCCFFFFFF), Color(0x30FFFFFF), Color(0x99FFFFFF))
-                        ),
-                        shape = CircleShape
-                    )
+                    .background(GlassSoftBg)
+                    .background(GlassVerticalSheen)
+                    .border(width = 0.95.dp, brush = GlassCircleRim, shape = CircleShape)
                     .clickable {
                         onBookmarkClick(currentItem) { bookmarkTick++ }
                     },
@@ -494,19 +482,9 @@ private fun HeroCircleIconButton(
         modifier = Modifier
             .size(39.dp)
             .clip(CircleShape)
-            .background(Color(0x360C1220))
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0x2EFFFFFF), Color(0x10FFFFFF), Color(0x1EFFFFFF))
-                )
-            )
-            .border(
-                width = 0.9.dp,
-                brush = Brush.linearGradient(
-                    listOf(Color(0xCCFFFFFF), Color(0x30FFFFFF), Color(0x99FFFFFF))
-                ),
-                shape = CircleShape
-            )
+            .background(GlassSoftBg)
+            .background(GlassVerticalSheen)
+            .border(width = 0.9.dp, brush = GlassCircleRim, shape = CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {

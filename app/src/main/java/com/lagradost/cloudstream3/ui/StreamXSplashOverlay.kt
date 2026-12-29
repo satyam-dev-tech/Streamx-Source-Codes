@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -117,31 +118,36 @@ fun StreamXSplashOverlay() {
             .background(Color(0xFF05060B)),
         contentAlignment = Alignment.Center
     ) {
-        // Dual aurora indigo/cyan soft radial bloom
-        Canvas(
+        // Dual aurora indigo/cyan soft radial bloom (cached once per screen size)
+        Spacer(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = glowAlpha.value }
-        ) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0x3800D4FF), Color.Transparent),
-                    center = Offset(size.width * 0.62f, size.height * 0.42f),
-                    radius = size.minDimension * 0.48f
-                ),
-                center = Offset(size.width * 0.62f, size.height * 0.42f),
-                radius = size.minDimension * 0.48f
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0x3E5E5CE6), Color.Transparent),
-                    center = Offset(size.width * 0.38f, size.height * 0.54f),
-                    radius = size.minDimension * 0.50f
-                ),
-                center = Offset(size.width * 0.38f, size.height * 0.54f),
-                radius = size.minDimension * 0.50f
-            )
-        }
+                .let { mod ->
+                    mod.then(
+                        Modifier.drawWithCache {
+                            val c1 = Offset(size.width * 0.62f, size.height * 0.42f)
+                            val r1 = size.minDimension * 0.48f
+                            val b1 = Brush.radialGradient(
+                                colors = listOf(Color(0x3800D4FF), Color.Transparent),
+                                center = c1,
+                                radius = r1
+                            )
+                            val c2 = Offset(size.width * 0.38f, size.height * 0.54f)
+                            val r2 = size.minDimension * 0.50f
+                            val b2 = Brush.radialGradient(
+                                colors = listOf(Color(0x3E5E5CE6), Color.Transparent),
+                                center = c2,
+                                radius = r2
+                            )
+                            onDrawBehind {
+                                drawCircle(brush = b1, center = c1, radius = r1)
+                                drawCircle(brush = b2, center = c2, radius = r2)
+                            }
+                        }
+                    )
+                }
+        )
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,

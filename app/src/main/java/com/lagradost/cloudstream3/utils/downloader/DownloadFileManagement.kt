@@ -3,12 +3,10 @@ package com.lagradost.cloudstream3.utils.downloader
 import android.content.Context
 import android.net.Uri
 import androidx.core.net.toUri
-import androidx.preference.PreferenceManager
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.getFolderPrefix
 import com.lagradost.cloudstream3.isEpisodeBased
-import com.lagradost.safefile.MediaFileContentType
 import com.lagradost.safefile.SafeFile
 import java.io.File
 
