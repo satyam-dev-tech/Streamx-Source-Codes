@@ -49,36 +49,33 @@ jobs:
           ./gradlew :app:assembleStableRelease --stacktrace
           APK=$(find app/build/outputs/apk/stable/release -name "*.apk" | head -n 1)
           test -n "$APK"
-          cp "$APK" StreamX-v7.6.0-Release.apk
-          ls -lh StreamX-v7.6.0-Release.apk
+          cp "$APK" StreamX-v7.6.1-TVFix.apk
+          ls -lh StreamX-v7.6.1-TVFix.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamX-v7.6.0-Release-apk
-          path: StreamX-v7.6.0-Release.apk
+          name: StreamX-v7.6.1-TVFix-apk
+          path: StreamX-v7.6.1-TVFix.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v7.6.0-release"
-          SIZE=$(du -h StreamX-v7.6.0-Release.apk | cut -f1)
+          TAG="v7.6.1-tv-fix"
+          SIZE=$(du -h StreamX-v7.6.1-TVFix.apk | cut -f1)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" StreamX-v7.6.0-Release.apk --clobber
+            gh release upload "$TAG" StreamX-v7.6.1-TVFix.apk --clobber
           else
-            gh release create "$TAG" StreamX-v7.6.0-Release.apk \
+            gh release create "$TAG" StreamX-v7.6.1-TVFix.apk \
               --target "${{ github.sha }}" \
               --latest \
-              --title "StreamX v7.6.0 — Production Release (Optimized & Polished)" \
-              --notes "### StreamX v7.6.0 — Full Release Polish & Optimization
-          - **Zero-Allocation 120 Hz Ambient Lighting:** Reuses a single \`GradientDrawable\` and \`IntArray\` during poster color crossfades and cancels stale in-flight image requests (\`HomeAmbientLighting\`).
-          - **Zero-Coroutine Nav Bar Drag:** Dragging the translucent Liquid Glass bottom bar now tracks position directly via \`graphicsLayer\` with zero coroutine spawning per touch sample.
-          - **Hero Poster Memory & Performance:** Added bounded Coil decode sizing (\`420x620\`) and hoisted shared glass brushes/shapes out of recomposition (\`StreamXHomeHero\`).
-          - **Fixed Duplicate Scroll Listeners & Unbounded Set:** Cleared duplicate \`OnScrollListener\` registrations on Home row rebinds (\`HomeParentItemAdapter\`) and bounded \`prewarmedUrls\` to 80 entries (\`HomeViewModel\`).
-          - **Cached Splash Glow & Detached Download Guard:** Cached splash radial brushes (\`drawWithCache\`) and added detached-fragment safety on live download progress updates.
-          - **Bottom Scroll Clearance Polish:** Increased bottom padding on Home (\`128dp\`) and Downloads (\`176dp\`) so every row clears the floating progress bar and translucent nav bar cleanly.
-          - **Everything Included:** Original Aperture-X logo & convergence opening animation, Clear All in Continue Watching, private in-app downloads with stream picker & live progress bar, offline playback, instant Home/Details loading, safe system bar insets, and 100% official CloudStream 3 core.
+              --title "StreamX v7.6.1 — Android TV Fix (Production Release)" \
+              --notes "### Fixed Android TV Home & Root Layout Binding Errors
+          - **Fixed \`Missing required view with ID: home_ambient_glow\` on TV:** Added \`home_ambient_glow\` to \`fragment_home_tv.xml\` so \`FragmentHomeBinding.bind()\` succeeds cleanly on Android TV.
+          - **Fixed \`liquid_glass_nav_compose\` TV Root Binding:** Added hidden \`liquid_glass_nav_compose\` to \`activity_main_tv.xml\` so \`ActivityMainBinding.bind()\` uses the native TV layout and side rail (\`nav_rail_view\`) instead of falling back to the phone layout.
+          - **Preserves Everything from v7.6.0:** Full phone UI (StreamX Home hero, Aperture-X logo & opening animation, translucent 120 Hz Liquid Glass nav bar, zero-alloc ambient lighting, private in-app downloads with live progress bar & offline playback, and official CloudStream 3 core).
+          - **Note for TV Setup:** After installing, add a repository in **Settings → Extensions** on your TV to load movie/show sites on the Home screen.
           - APK Size: \`$SIZE\`"
           fi
